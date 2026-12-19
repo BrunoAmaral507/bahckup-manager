@@ -42,6 +42,11 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo audit
 
+      # The packages carry THIRD-PARTY-LICENSES.txt: it must match Cargo.lock.
+      - name: Conferir licencas de terceiros
+        if: runner.os == 'Windows'
+        run: python scripts/third_party_licenses.py --check
+
       # Os marcados com #[ignore] rodam no job "completo", abaixo.
       - name: Testar
         run: cargo test --bin bahman --locked

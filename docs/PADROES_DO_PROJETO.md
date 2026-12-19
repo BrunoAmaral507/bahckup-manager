@@ -10,7 +10,7 @@
 
 - Todo bug corrigido ganha um teste que falha sem a correção.
 - Antes de publicar: `cargo test --bin bahman`, `cargo clippy --bin bahman --locked -- -D warnings` e `bash scripts/testa-tudo.sh`.
-- Mudou o `Cargo.lock`: rodar `python scripts/third_party_licenses.py`, que refaz o `THIRD-PARTY-LICENSES.txt`.
+- Mudou o `Cargo.lock`: rodar `python scripts/third_party_licenses.py`, que refaz o `THIRD-PARTY-LICENSES.txt`. O CI falha se ele estiver desatualizado.
 
 ## Commits e branches
 
