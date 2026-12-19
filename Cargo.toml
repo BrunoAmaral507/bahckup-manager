@@ -1,6 +1,6 @@
 [package]
 name = "bahman"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Bahckup Manager - Core & TUI"
 authors = ["Bruno Amaral"]

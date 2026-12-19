@@ -2,6 +2,13 @@
 
 [Português](CHANGELOG.md) · **English**
 
+## 1.0.1 — 2026-12
+
+Updating from the program is simpler on Linux.
+
+- On Debian, Ubuntu and Fedora, **[Enter] Install** closes the interface and installs the new version right there in the terminal; `sudo` asks for your password. Before, the program only showed the command for you to copy.
+- If you close the program after downloading an update, the `U` key reuses the downloaded file instead of downloading it again. This also applies on Windows.
+
 ## 1.0.0 — 2026-12
 
 First public version, for Windows and Linux.

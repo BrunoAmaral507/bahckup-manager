@@ -2,6 +2,13 @@
 
 **Português** · [English](CHANGELOG.en.md)
 
+## 1.0.1 — 2026-12
+
+A atualização pelo programa ficou mais simples no Linux.
+
+- No Debian, Ubuntu e Fedora, **[Enter] Instalar** fecha a interface e instala a versão nova ali mesmo no terminal; o `sudo` pede sua senha. Antes, o programa só mostrava o comando para você copiar.
+- Se você fechar o programa depois de baixar a atualização, a tecla `U` aproveita o arquivo já baixado em vez de baixar de novo. Vale também no Windows.
+
 ## 1.0.0 — 2026-12
 
 Primeira versão pública, para Windows e Linux.

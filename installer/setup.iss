@@ -2,7 +2,7 @@
 
 ; O workflow de release passa a versao da tag: ISCC /DAppVer=1.2.3 setup.iss
 #ifndef AppVer
-  #define AppVer "1.0.0"
+  #define AppVer "1.0.1"
 #endif
 
 [Setup]
