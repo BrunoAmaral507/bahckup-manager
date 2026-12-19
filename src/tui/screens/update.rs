@@ -48,7 +48,7 @@ pub fn handle_update_keys(app: &mut App, code: KeyCode) {
         }
         Some(UpdateStep::Command(command)) => match code {
             KeyCode::Enter => {
-                app.exit_message = Some(command.clone());
+                app.exit_command = Some(command.clone());
                 app.should_quit = true;
             }
             _ if close => app.update = None,

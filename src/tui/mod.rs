@@ -41,8 +41,15 @@ pub async fn run_tui(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, confi
     )?;
     terminal.show_cursor()?;
 
-    if let Some(msg) = &app.exit_message {
-        println!("{}", msg);
+    if let Some(command) = &app.exit_command {
+        let locale = crate::i18n::get_locale(&app.config.global_settings.language);
+        println!("{command}");
+        let ok = std::process::Command::new("sh").args(["-c", command]).status().is_ok_and(|s| s.success());
+        if ok {
+            println!("\n{}", locale.update_done);
+        } else {
+            println!("\n{}\n{command}", locale.update_install_failed);
+        }
     }
 
     if let Err(err) = res {
@@ -574,13 +581,17 @@ mod testes {
         use app::update::UpdateStep;
         crate::atualizacao::simular("9.9.9");
         let mut app = app_de_exemplo();
+        let real = "sudo apt install '/home/fulano/.cache/bahckup-manager-update/bahman_1.0.1_amd64.deb' && systemctl --user restart bahckup-manager";
+        app.update = Some(UpdateStep::Command(real.to_string()));
+        let tela = texto_da_tela(&mut app, 80, 24);
+        assert!(tela.contains("[Enter] Instalar") && tela.contains("restart bahckup-manager"), "{tela}");
         for (largura, altura) in [(80, 24), (20, 6), (1, 1)] {
             app.update = Some(UpdateStep::Command("sudo apt install x.deb".to_string()));
             desenhar(&mut app, largura, altura);
         }
         popup_consumiu_a_tecla(&mut app, &tecla(KeyCode::Enter));
         assert!(app.should_quit);
-        assert_eq!(app.exit_message.as_deref(), Some("sudo apt install x.deb"));
+        assert_eq!(app.exit_command.as_deref(), Some("sudo apt install x.deb"));
     }
 
     #[test]

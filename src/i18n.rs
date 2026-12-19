@@ -144,6 +144,8 @@ pub struct Locale {
     pub update_keys_cancel: &'static str,
     pub update_keys_command: &'static str,
     pub update_keys_close: &'static str,
+    pub update_done: &'static str,
+    pub update_install_failed: &'static str,
 
     // Boolean and special values
     pub yes: &'static str,
@@ -457,14 +459,16 @@ pub const PT_BR: Locale = Locale {
     update_manual: "Esta cópia não foi instalada por um pacote. Baixe a versão nova em:",
     update_downloading: "Baixando e conferindo...",
     update_launching: "O Windows vai pedir autorização de administrador. Depois o programa fecha e o instalador abre.",
-    update_command: "Pacote baixado e conferido. Para instalar, rode no terminal:",
+    update_command: "Pacote baixado e conferido. O programa fecha e instala com o comando abaixo; o sudo pode pedir sua senha.",
     update_busy: "Há um backup ou uma restauração em andamento. Espere terminar e tente de novo.",
     update_failed: "Não foi possível atualizar:",
     update_keys_ask: "[Enter] Atualizar   [V] Ver novidades   [Esc] Agora não",
     update_keys_manual: "[Enter] Abrir a página   [Esc] Agora não",
     update_keys_cancel: "[Esc] Cancelar",
-    update_keys_command: "[Enter] Sair e mostrar o comando para copiar   [Esc] Fechar",
+    update_keys_command: "[Enter] Instalar   [Esc] Agora não",
     update_keys_close: "[Enter] Fechar",
+    update_done: "Atualizado. Abra o bahman de novo para usar a versão nova.",
+    update_install_failed: "A instalação não terminou. Para tentar de novo, rode:",
 
     // Boolean and special values
     yes: "Sim",
@@ -775,14 +779,16 @@ pub const EN: Locale = Locale {
     update_manual: "This copy was not installed from a package. Download the new version at:",
     update_downloading: "Downloading and checking...",
     update_launching: "Windows will ask for administrator permission. Then the program closes and the installer opens.",
-    update_command: "Package downloaded and checked. To install it, run in the terminal:",
+    update_command: "Package downloaded and checked. The program closes and installs it with the command below; sudo may ask for your password.",
     update_busy: "A backup or restore is in progress. Wait for it to finish and try again.",
     update_failed: "Could not update:",
     update_keys_ask: "[Enter] Update   [V] What's new   [Esc] Not now",
     update_keys_manual: "[Enter] Open the page   [Esc] Not now",
     update_keys_cancel: "[Esc] Cancel",
-    update_keys_command: "[Enter] Quit and show the command to copy   [Esc] Close",
+    update_keys_command: "[Enter] Install   [Esc] Not now",
     update_keys_close: "[Enter] Close",
+    update_done: "Updated. Open bahman again to use the new version.",
+    update_install_failed: "The installation did not finish. To try again, run:",
 
     // Boolean and special values
     yes: "Yes",

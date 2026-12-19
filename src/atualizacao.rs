@@ -97,7 +97,8 @@ impl Package {
         }
     }
 
-    /// Command for the user to run: the program never handles the root password.
+    /// Run in the terminal after the interface closes, so sudo asks for the password itself:
+    /// the program never handles it. Without sudo (a root-only server) apt runs directly.
     pub fn install_command(self, file: &Path, restart_daemon: bool) -> String {
         let installer = match self {
             Self::Deb => "apt",
@@ -105,7 +106,8 @@ impl Package {
             _ => "dnf",
         };
         let restart = if restart_daemon { " && systemctl --user restart bahckup-manager" } else { "" };
-        format!("sudo {installer} install '{}'{restart}", file.display())
+        let sudo = if Path::new("/usr/bin/sudo").exists() { "sudo " } else { "" };
+        format!("{sudo}{installer} install '{}'{restart}", file.display())
     }
 }
 
@@ -119,10 +121,15 @@ pub fn download(package: Package, version: &str, percent: &AtomicU8, cancel: &At
     let base = format!("{}/releases/download/v{version}", env!("CARGO_PKG_REPOSITORY"));
     let hash = expected_hash(&format!("{base}/SHA256SUMS"), &name)?;
     let dir = download_dir()?;
+    let dest = dir.join(&name);
+    // Downloaded before, e.g. the user closed the program instead of installing.
+    if file_hash(&dest).as_deref() == Some(hash.as_str()) {
+        percent.store(100, Ordering::Relaxed);
+        return Ok(dest);
+    }
     // Leftovers from earlier updates.
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let dest = dir.join(&name);
     fetch_verified(&format!("{base}/{name}"), &hash, &dest, percent, cancel)?;
     Ok(dest)
 }
@@ -155,6 +162,12 @@ fn expected_hash(url: &str, name: &str) -> Result<String, String> {
         .find(|(_, n)| n.trim() == name)
         .map(|(h, _)| h.to_lowercase())
         .ok_or_else(|| format!("{name} não está no SHA256SUMS"))
+}
+
+fn file_hash(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    // An installer is a few MB: reading it whole is fine.
+    Some(Sha256::digest(std::fs::read(path).ok()?).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// The file only exists under its final name after the hash matches.
@@ -246,6 +259,15 @@ mod testes {
         r.unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("setup.exe")).unwrap(), "conteudo");
         assert_eq!(pct, 100);
+    }
+
+    #[test]
+    fn already_downloaded_file_is_recognized_by_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("bahman.deb");
+        assert_eq!(file_hash(&file), None);
+        std::fs::write(&file, "conteudo").unwrap();
+        assert_eq!(file_hash(&file), Some(hash_de("conteudo")));
     }
 
     #[test]

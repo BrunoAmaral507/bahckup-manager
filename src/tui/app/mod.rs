@@ -89,7 +89,8 @@ pub struct App {
     /// The notice stops blinking once the user has opened the window.
     pub update_seen: bool,
     /// Printed after leaving the interface, where the user can select and copy it.
-    pub exit_message: Option<String>,
+    /// Linux update: shell command run in the terminal once the interface has closed.
+    pub exit_command: Option<String>,
     pub is_verifying: bool,
     /// Resultado do cálculo de armazenamento feito fora da thread de desenho.
     pub storage_rx: std::sync::mpsc::Receiver<u64>,
@@ -206,7 +207,7 @@ impl App {
             verify_report: None,
             update: None,
             update_seen: false,
-            exit_message: None,
+            exit_command: None,
             is_verifying: false,
             storage_rx,
             storage_tx,
