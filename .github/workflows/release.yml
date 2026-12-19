@@ -17,7 +17,7 @@ jobs:
     # 22.04 e nao latest: o binario so roda em glibc igual ou mais nova.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       # Chave propria: o cache do ubuntu-latest traz objetos C ligados a glibc mais nova.
       - uses: Swatinem/rust-cache@v2
@@ -55,7 +55,7 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
