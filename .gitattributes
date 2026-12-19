@@ -1,0 +1,6 @@
+# Same line endings on every system: shell scripts with CRLF do not run on Linux,
+# and SHA256 sums would differ between machines.
+* text=auto eol=lf
+
+# A patch must keep the exact bytes of the files it applies to.
+*.patch -text

@@ -1,0 +1,112 @@
+name: Release
+
+# A v1.2.3 tag becomes a Release with every installer, their SHA256SUMS and the changelog notes.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  testes:
+    uses: ./.github/workflows/ci.yml
+
+  linux:
+    needs: testes
+    # 22.04 e nao latest: o binario so roda em glibc igual ou mais nova.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Chave propria: o cache do ubuntu-latest traz objetos C ligados a glibc mais nova.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-22.04
+
+      - name: Testar
+        run: cargo test --bin bahman --locked
+
+      - name: Compilar e empacotar
+        run: |
+          cargo build --release --locked
+          versao="${GITHUB_REF_NAME#v}"
+          pasta="bahman-${versao}-linux-x86_64"
+          mkdir -p "$pasta"
+          cp target/release/bahman README.md README.en.md LICENSE NOTICE THIRD-PARTY-LICENSES.txt "$pasta/"
+          tar czf "${pasta}.tar.gz" "$pasta"
+
+      - name: Pacotes .deb e .rpm
+        run: |
+          cargo install cargo-deb cargo-generate-rpm --locked
+          cargo deb --no-build --output "bahman_${GITHUB_REF_NAME#v}_amd64.deb"
+          cargo generate-rpm --output "bahman-${GITHUB_REF_NAME#v}.x86_64.rpm"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            bahman-*-linux-x86_64.tar.gz
+            *.deb
+            *.rpm
+
+  windows:
+    needs: linux
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # A tag e o Cargo.toml tem de concordar: o executavel informa a versao do Cargo.toml.
+      - name: Conferir versao
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($tag -ne $cargo) { throw "Tag v$tag nao bate com a versao $cargo do Cargo.toml" }
+          "VERSAO=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # bash, not pwsh: PowerShell re-encodes the output and breaks the accents.
+      - name: Gerar notas da Release
+        shell: bash
+        run: python scripts/release_notes.py "$VERSAO" > notas.md
+
+      - name: Testar
+        run: cargo test --bin bahman --locked
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      - name: Gerar instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          Copy-Item target\release\bahman.exe installer\bahman.exe
+          & $iscc "/DAppVer=$env:VERSAO" installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou" }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
+
+      - name: Publicar
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item installer\BahckupManagerSetup.exe "dist\BahckupManager-$env:VERSAO-setup.exe"
+          Copy-Item target\release\bahman.exe "dist\bahman-$env:VERSAO-windows-x86_64.exe"
+          # Quebra de linha LF: com CRLF o `sha256sum -c` do Linux não acha os arquivos.
+          Copy-Item linux\* dist\
+          $linhas = Get-ChildItem dist\*.exe, dist\*.tar.gz, dist\*.deb, dist\*.rpm | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          [IO.File]::WriteAllText("$PWD\dist\SHA256SUMS", (($linhas -join "`n") + "`n"))
+          gh release create "${{ github.ref_name }}" (Get-ChildItem dist).FullName --verify-tag --latest --title "Bahckup Manager $env:VERSAO" --notes-file notas.md

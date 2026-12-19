@@ -1,0 +1,94 @@
+Bahckup Manager
+Copyright (c) 2026 Bruno Amaral
+
+This product is licensed under the MIT License (see LICENSE).
+
+No third-party source code is included in this repository. The distributed
+executables are statically linked with the Rust crates below, fetched by Cargo
+and used unmodified, plus the crates they depend on. Cargo.lock records the
+exact version of every one of them, and THIRD-PARTY-LICENSES.txt has their
+license texts.
+
+Direct dependencies
+-------------------
+
+aes-gcm (Apache-2.0 OR MIT)
+    https://github.com/RustCrypto/AEADs
+anyhow (MIT OR Apache-2.0)
+    https://github.com/dtolnay/anyhow
+argon2 (MIT OR Apache-2.0)
+    https://github.com/RustCrypto/password-hashes/tree/master/argon2
+chrono (MIT OR Apache-2.0)
+    https://github.com/chronotope/chrono
+chrono-tz (MIT OR Apache-2.0)
+    https://github.com/chronotope/chrono-tz
+cron (MIT OR Apache-2.0)
+    https://github.com/zslayton/cron
+crossterm (MIT)
+    https://github.com/crossterm-rs/crossterm
+fs2 (MIT OR Apache-2.0)
+    https://github.com/danburkert/fs2-rs
+fs_extra (MIT)
+    https://github.com/webdesus/fs_extra
+globset (Unlicense OR MIT)
+    https://github.com/BurntSushi/ripgrep/tree/master/crates/globset
+notify (CC0-1.0)
+    https://github.com/notify-rs/notify.git
+opendal (Apache-2.0)
+    https://github.com/apache/opendal
+rand (MIT OR Apache-2.0)
+    https://github.com/rust-random/rand
+ratatui (MIT)
+    https://github.com/ratatui-org/ratatui
+reqwest (MIT OR Apache-2.0)
+    https://github.com/seanmonstar/reqwest
+rfd (MIT)
+    https://github.com/PolyMeilex/rfd
+rusqlite (MIT)
+    https://github.com/rusqlite/rusqlite
+russh (Apache-2.0)
+    https://github.com/warp-tech/russh
+russh-sftp (Apache-2.0)
+    https://github.com/AspectUnk/russh-sftp
+serde (MIT OR Apache-2.0)
+    https://github.com/serde-rs/serde
+serde_json (MIT OR Apache-2.0)
+    https://github.com/serde-rs/json
+sha2 (MIT OR Apache-2.0)
+    https://github.com/RustCrypto/hashes
+suppaftp (MIT OR Apache-2.0)
+    https://github.com/veeso/suppaftp
+tempfile (MIT OR Apache-2.0)
+    https://github.com/Stebalien/tempfile
+tokio (MIT)
+    https://github.com/tokio-rs/tokio
+tokio-util (MIT)
+    https://github.com/tokio-rs/tokio
+uuid (Apache-2.0 OR MIT)
+    https://github.com/uuid-rs/uuid
+walkdir (Unlicense OR MIT)
+    https://github.com/BurntSushi/walkdir
+winreg (MIT)
+    https://github.com/gentoo90/winreg-rs
+winres (MIT)
+    https://github.com/mxre/winres
+zeroize (Apache-2.0 OR MIT)
+    https://github.com/RustCrypto/utils
+zip (MIT)
+    https://github.com/zip-rs/zip2
+zstd (BSD-3-Clause)
+    https://github.com/gyscos/zstd-rs
+
+Bundled C libraries
+-------------------
+
+SQLite, through rusqlite (public domain)
+    https://www.sqlite.org/copyright.html
+Zstandard, through zstd (BSD-3-Clause)
+    https://github.com/facebook/zstd
+
+Build tools
+-----------
+
+Inno Setup creates the Windows installer, which contains its setup engine.
+    https://jrsoftware.org/files/is/license.txt

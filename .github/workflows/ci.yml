@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # O release.yml chama este arquivo: nenhuma versao sai sem passar por tudo.
+  workflow_call:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      # Sem cache, cada execucao recompila o SQLite embutido do rusqlite do zero, e a
+      # volta demora o bastante para ninguem olhar o resultado.
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Compilar
+        run: cargo build --release --locked
+
+      # So o codigo de producao: os testes E2E seguram um MutexGuard atraves de await de
+      # proposito, para serializar o acesso ao config.json da maquina.
+      - name: Clippy
+        run: cargo clippy --bin bahman --locked -- -D warnings
+
+      # Falha em vulnerabilidade conhecida; aviso de crate sem manutencao nao bloqueia.
+      # O Cargo.lock e o mesmo nas duas plataformas: basta auditar uma vez.
+      - uses: taiki-e/install-action@cargo-audit
+        if: runner.os == 'Windows'
+      - name: Auditar dependencias
+        if: runner.os == 'Windows'
+        run: cargo audit
+
+      # Os marcados com #[ignore] rodam no job "completo", abaixo.
+      - name: Testar
+        run: cargo test --bin bahman --locked
+
+  # Daemon, telas que gravam config, VSS, arquivo grande e nuvem (FTP, SFTP e S3 locais).
+  # So R2 e Google Drive ficam de fora: exigem conta real.
+  completo:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # Sem otimizacao, o arquivo grande passa de dez minutos.
+      CARGO_PROFILE_DEV_OPT_LEVEL: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Compilar os testes
+        run: cargo test --bin bahman --locked --no-run
+      - name: Testes completos
+        shell: bash
+        run: bash scripts/testa-tudo.sh
