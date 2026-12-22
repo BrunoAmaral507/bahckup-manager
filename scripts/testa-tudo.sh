@@ -57,6 +57,8 @@ if [ "${OS:-}" = "Windows_NT" ] && [ -z "${CI:-}" ] && ! net session >/dev/null 
     pular+=(--skip vss)
 fi
 
+# No Linux, sem config.json ao lado do binario, os dados iriam para a pasta real do usuario.
+export XDG_DATA_HOME="$dir/xdg"
 export BAHMAN_E2E_ISOLATED=1 BAHMAN_E2E_SERVIDORES_LOCAIS=1
 export BAHMAN_E2E_ROOT="$dir/work" BAHMAN_E2E_LARGE_GB="${BAHMAN_E2E_LARGE_GB:-0.5}"
 "$dir/app/bahman-testes.exe" --ignored --test-threads=1 --nocapture "${pular[@]}"

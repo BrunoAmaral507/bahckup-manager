@@ -1042,7 +1042,8 @@ fn an_unreadable_config_is_not_replaced_by_the_default() {
 
     std::fs::remove_file(&path).unwrap();
     AppConfig::load_or_create(default).unwrap();
-    assert!(path.exists(), "the first run still creates the file");
+    // Asked again: on Linux, with no config.json beside the executable, the data folder changes.
+    assert!(AppConfig::get_config_path().exists(), "the first run still creates the file");
 }
 
 /// Mesma ideia de `ir_ate_config`, para o formulário de job.
