@@ -23,6 +23,10 @@ pub struct FileCatalog {
     /// modes, so a job that changes to Incremental starts with a complete copy.
     #[serde(default)]
     pub since_full: u32,
+    /// Google Drive: the account that received that backup. Not part of `target` because only
+    /// Google can tell it.
+    #[serde(default)]
+    pub account: String,
 }
 
 impl FileCatalog {
@@ -30,6 +34,11 @@ impl FileCatalog {
     pub fn load(job_id: &str, target: &str) -> Option<Self> {
         let data = fs::read_to_string(crate::system::get_data_dir().join(format!("catalog_{}.json", job_id))).ok()?;
         serde_json::from_str::<Self>(&data).ok().filter(|c| c.target == target)
+    }
+
+    /// Whether that backup went to another account than `account`.
+    pub fn account_changed(&self, account: &str) -> bool {
+        !self.account.is_empty() && self.account != account
     }
 
     /// Whether the next Incremental copies every file, which happens every `every` backups
@@ -421,6 +430,15 @@ mod tests {
     fn format_size_bytes() {
         assert_eq!(format_size(0), "0 B");
         assert_eq!(format_size(1023), "1023 B");
+    }
+
+    #[test]
+    fn only_a_different_known_account_counts_as_changed() {
+        let mut catalog = FileCatalog::default();
+        assert!(!catalog.account_changed("A"), "nothing known yet");
+        catalog.account = "A".to_string();
+        assert!(!catalog.account_changed("A"));
+        assert!(catalog.account_changed("B"));
     }
 
     #[test]

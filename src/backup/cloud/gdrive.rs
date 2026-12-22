@@ -141,6 +141,19 @@ impl<'a> ResumableUploader<'a> {
         Ok(())
     }
 
+    /// Fixed identifier of the account. The refresh token does not serve: it changes whenever the
+    /// user authorizes the same account again.
+    pub async fn account_id(&mut self) -> Result<String, String> {
+        let token = self.access_token().await?;
+        let url = format!("{}/drive/v3/about?fields=user(permissionId)", self.api);
+        let res = self.client.get(&url).bearer_auth(&token).send().await.map_err(|e| e.to_string())?;
+        if !res.status().is_success() {
+            return Err(res.text().await.unwrap_or_default());
+        }
+        let json: serde_json::Value = res.json().await.map_err(|e| e.to_string())?;
+        json["user"]["permissionId"].as_str().map(str::to_string).ok_or_else(|| "resposta sem a conta".to_string())
+    }
+
     async fn access_token(&mut self) -> Result<String, String> {
         if let Some((token, obtained)) = &self.token {
             if token_is_fresh(*obtained, Instant::now()) {
@@ -274,6 +287,13 @@ impl<'a> ResumableUploader<'a> {
     }
 }
 
+/// The account behind `cloud`. Gives up in 30 s, so a computer without internet does not wait.
+pub async fn account_id(cloud: &CloudSettings) -> Result<String, String> {
+    let op = super::setup_opendal(cloud).await?;
+    let mut google = ResumableUploader::new(cloud, &op)?;
+    tokio::time::timeout(Duration::from_secs(30), google.account_id()).await.map_err(|_| "sem resposta".to_string())?
+}
+
 /// Próximo byte a enviar, pelo header `Range: bytes=0-N` de uma resposta 308.
 fn confirmed_offset(res: &reqwest::Response) -> Option<u64> {
     let range = res.headers().get("range")?.to_str().ok()?;
@@ -300,6 +320,18 @@ mod tests {
         let start = Instant::now();
         assert!(token_is_fresh(start, start + Duration::from_secs(49 * 60)));
         assert!(!token_is_fresh(start, start + Duration::from_secs(51 * 60)));
+    }
+
+    #[tokio::test]
+    async fn reads_the_account_from_google() {
+        let (port, request) = crate::testing_http::servidor_de_um_pedido("200 OK", r#"{"user":{"permissionId":"0123"}}"#);
+        let cloud = CloudSettings::default();
+        let op = opendal::Operator::new(opendal::services::Memory::default()).unwrap();
+        let mut google = ResumableUploader::new(&cloud, &op).unwrap();
+        google.api = format!("http://127.0.0.1:{}", port);
+        google.token = Some(("t".to_string(), Instant::now()));
+        assert_eq!(google.account_id().await.unwrap(), "0123");
+        assert!(request.recv().unwrap().starts_with("GET /drive/v3/about?fields=user(permissionId)"));
     }
 
     /// Google refuses the token in the middle of a file: the upload gets a new one and goes on

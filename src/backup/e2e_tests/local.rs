@@ -934,6 +934,31 @@ async fn an_incomplete_full_copy_does_not_retire_older_backups() {
     assert!(snapshots(&dest, &j).len() <= 3, "a complete copy frees the older ones");
 }
 
+/// Another FTP or SFTP login may start in another folder, where nothing was sent yet. The login
+/// itself is a secret and must not be written in the catalog.
+#[test]
+fn another_login_on_the_same_server_is_another_target() {
+    use crate::models::{CloudProfile, CloudProvider, CloudSettings, JobCloudOption};
+    let w = workdir();
+    let gs = global_settings(&w.path().join("destino"));
+    let mut j = job("Login", w.path(), w.path(), BackupMode::IncrementalFile, BackupFormat::Folder);
+    j.cloud_option = JobCloudOption::Profile("p".to_string());
+    for provider in [CloudProvider::Ftp, CloudProvider::Sftp] {
+        let target = |login: &str| {
+            let mut settings = CloudSettings::default();
+            settings.enabled = true;
+            settings.provider = provider.clone();
+            settings.host = "servidor".to_string();
+            settings.access_key = login.to_string();
+            let profile = CloudProfile { id: "p".to_string(), name: "P".to_string(), settings };
+            crate::backup::job_target(&j, &gs, &[profile])
+        };
+        assert_eq!(target("maria"), target("maria"));
+        assert_ne!(target("maria"), target("joao"));
+        assert!(!target("maria").contains("maria"));
+    }
+}
+
 /// The newest version of each file is restored first, so a failure in an older backup of the set
 /// never leaves an old version over a current file.
 #[tokio::test]

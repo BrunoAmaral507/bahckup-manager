@@ -42,6 +42,10 @@ Eles saem quando uma cópia completa **sem falhas** os substitui. Se o log diz "
 
 Dê nomes diferentes às tarefas ou use uma pasta remota para cada computador. Com o mesmo nome na mesma pasta, a retenção de um apaga os backups do outro.
 
+Atualize todos os computadores que dividem a pasta: a 1.0.1 não avisa que está enviando, e outro pode apagar um bloco de que ela precisa.
+
+**"GC Nuvem adiado" que não some:** um computador parou no meio de um envio e deixou na pasta um arquivo `_enviando-...`. Ele sai no próximo backup daquela tarefa e deixa de valer depois de 30 dias. Se o computador não existe mais, pode apagá-lo.
+
 ## O programa diz que não conseguiu ler o `config.json`
 
 Ele não mexe no arquivo. Feche o que o estiver usando (sincronização, antivírus, editor) e abra de novo. Se o arquivo estiver danificado, renomeie-o para começar do zero.

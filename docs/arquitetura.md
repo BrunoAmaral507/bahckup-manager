@@ -41,10 +41,10 @@ A ordem exata está em `escolher_pasta_de_dados` e `escolher_pasta_de_dados_unix
    - **Blocos (deduplicado)**: `deduplication.rs` corta os arquivos em blocos de 4 MB e grava só os novos em `blocks/`, mais um `.manifest.json` por backup.
    - **Completo, Completo Inteligente e Incremental**: zip ou pasta.
 5. O envio fica em `src/backup/cloud/`: OpenDAL para S3 e Google Drive, `suppaftp` para FTP e `russh` para SFTP.
-6. A retenção apaga os backups antigos (`src/backup/retention/`). No Incremental, cada backup guardado segura todos os anteriores até a sua cópia completa, que se repete a cada N backups (N = quantos a retenção guarda). O catálogo anota as cópias completas (`fulls`) e só aceita as que não tiveram falha; se ela não for conhecida, nada mais antigo é apagado. O coletor apaga os blocos que nenhum manifesto usa, contando também os manifestos que outros computadores deixaram na mesma pasta da nuvem.
+6. A retenção apaga os backups antigos (`src/backup/retention/`). No Incremental, cada backup guardado segura todos os anteriores até a sua cópia completa, que se repete a cada N backups (N = quantos a retenção guarda). O catálogo anota as cópias completas (`fulls`) e só aceita as que não tiveram falha; se ela não for conhecida, nada mais antigo é apagado. O coletor apaga os blocos que nenhum manifesto usa, contando também os manifestos que outros computadores deixaram na mesma pasta da nuvem. Durante o envio, o modo Blocos deixa lá um arquivo `_enviando-<backup>`: enquanto houver um de outro backup, com menos de 30 dias, nenhum bloco é apagado. No fim, o envio confere se todos os blocos do manifesto estão na nuvem.
 7. O resultado vai para o histórico e para as notificações. Arquivos que não puderam ser lidos fazem o backup terminar como `PARTIAL`.
 
-Pastas e zips são gravados com o prefixo `.parcial-` e só ganham o nome final quando completos. O catálogo guarda para onde foi o backup: com outro destino, nome ou nuvem, tudo é copiado de novo.
+Pastas e zips são gravados com o prefixo `.parcial-` e só ganham o nome final quando completos. O catálogo guarda para onde foi o backup: com outro destino, nome, nuvem ou conta, tudo é copiado de novo.
 
 No **envio direto**, pastas e blocos sobem sem cópia local; a fila de blocos guarda no máximo uns 32 MB na memória.
 

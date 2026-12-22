@@ -22,6 +22,8 @@ Correções de perda de dados. Atualize o quanto antes.
 - Trocar o destino, o nome ou a nuvem de uma tarefa faz um backup completo no lugar novo. Antes, a tarefa podia responder "nenhuma alteração" e deixar o destino vazio.
 - A limpeza de blocos não apaga nada se não conseguir ler todos os backups, e respeita os blocos que outro computador ou outro destino usa na mesma pasta da nuvem.
 - Blocos que sumiram da nuvem, ou que ficaram em outra conta, são enviados de novo.
+- Trocar a conta do Google Drive, ou o usuário do FTP ou SFTP, envia tudo para o lugar novo. Antes, a tarefa podia responder "nenhuma alteração".
+- **Dois computadores na mesma pasta da nuvem:** a limpeza de blocos espera o envio do outro terminar. Atualize todos eles, porque a 1.0.1 não avisa que está enviando.
 - Tarefa com ponto no nome (`site.com`) em zip não grava mais sempre no mesmo arquivo. O formulário recusa nome repetido, retenção 0 e expressão cron inválida, e aceita o cron comum de 5 campos (`0 3 * * *`).
 - Se o `config.json` não puder ser lido, o programa avisa em vez de apagar todas as tarefas.
 - **FTP:** contas que não começam em `/` restauram o que enviaram, e pastas aninhadas funcionam no modo Blocos.

@@ -112,6 +112,8 @@ pub async fn backup_deduplicated_blocks(
     let cloud_index = crate::backup::cloud_index::SharedCloudIndex::new(base_dest, &cloud_scope);
     if let Some(cs) = cloud_settings {
         let remote = crate::backup::cloud::Remote::connect(cs).await?;
+        // Before looking at the blocks: from here on no other computer deletes any of them.
+        start_upload_marker(&remote, cloud_folder_name, &job.name, backup_name).await?;
         cloud_index.keep_only(&remote.list(&crate::backup::cloud::cloud_path(cloud_folder_name, "blocks")).await?);
     }
     let mut block_tx_opt = None;
@@ -302,6 +304,11 @@ pub async fn backup_deduplicated_blocks(
         if crate::backup::cloud::upload_to_cloud(cs, &manifest_path, &remote_name, false, &ctx).await? > 0 {
             return Err("Falha ao enviar o manifesto para a nuvem.".to_string());
         }
+        if let Err(e) = finish_upload(cs, cloud_folder_name, backup_name, &manifest, tx).await {
+            // Without its blocks this backup restores nothing: it must not count as one.
+            let _ = fs::remove_file(&manifest_path);
+            return Err(e);
+        }
     }
 
     if !failed_paths.is_empty() {
@@ -309,6 +316,75 @@ pub async fn backup_deduplicated_blocks(
     }
 
     Ok(DedupBackupOutcome { total_bytes: total_backup_size, failed_paths })
+}
+
+/// Name of the file that tells the other computers using the same remote folder that a backup is
+/// being sent. Not a dotfile: some FTP servers hide those.
+const UPLOAD_MARKER: &str = "_enviando-";
+
+/// Whether `name` is the marker of an upload that may still be running. One older than 30 days
+/// was left behind by a computer that is gone.
+pub fn is_upload_marker(name: &str, now: chrono::NaiveDateTime) -> bool {
+    let Some(backup) = name.strip_prefix(UPLOAD_MARKER) else { return false };
+    let date = backup.len().checked_sub(15).and_then(|start| backup.get(start..));
+    match date.and_then(|d| chrono::NaiveDateTime::parse_from_str(d, "%Y%m%d_%H%M%S").ok()) {
+        Some(date) => (now - date).num_days().abs() <= 30,
+        None => true,
+    }
+}
+
+/// Marks that `backup_name` is being sent and removes what earlier backups of the job left.
+async fn start_upload_marker(
+    remote: &crate::backup::cloud::Remote,
+    folder: &str,
+    job_name: &str,
+    backup_name: &str,
+) -> Result<(), String> {
+    use crate::backup::cloud::cloud_path;
+    let marker = format!("{}{}", UPLOAD_MARKER, backup_name);
+    remote.write(&cloud_path(folder, &marker), backup_name.as_bytes()).await
+        .map_err(|e| format!("Erro ao gravar na pasta da nuvem: {}", e))?;
+    for name in remote.list(folder).await? {
+        let ours = name.strip_prefix(UPLOAD_MARKER).is_some_and(|b| crate::backup::utils::backup_belongs_to_job(b, job_name));
+        if ours && name != marker {
+            let _ = remote.delete(&cloud_path(folder, &name)).await;
+        }
+    }
+    Ok(())
+}
+
+/// Checks that every block of `manifest` is in the cloud, then removes the marker. Another
+/// computer may have deleted one it no longer used just as this backup counted on it.
+pub async fn finish_upload(
+    cloud: &crate::models::CloudSettings,
+    folder: &str,
+    backup_name: &str,
+    manifest: &BlockManifest,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<(), String> {
+    use crate::backup::cloud::{cloud_path, Remote};
+    let checked = async {
+        let remote = Remote::connect(cloud).await?;
+        let stored = remote.list(&cloud_path(folder, "blocks")).await?;
+        Ok::<_, String>((remote, stored))
+    };
+    let (remote, stored) = match checked.await {
+        Ok(found) => found,
+        Err(e) => {
+            // Everything was sent; only the extra check failed.
+            let _ = tx.send(format!("Aviso: não foi possível conferir os blocos na nuvem: {}", e));
+            return Ok(());
+        }
+    };
+    let missing = manifest.files.values().flat_map(|f| &f.blocks).filter(|b| !stored.contains(*b)).count();
+    if missing > 0 {
+        let _ = remote.delete(&cloud_path(folder, &format!("{}.manifest.json", backup_name))).await;
+    }
+    let _ = remote.delete(&cloud_path(folder, &format!("{}{}", UPLOAD_MARKER, backup_name))).await;
+    if missing > 0 {
+        return Err(format!("{} bloco(s) sumiram da nuvem durante o envio; o próximo backup envia de novo.", missing));
+    }
+    Ok(())
 }
 
 /// M11: Executa sync_all() em cada bloco pendente e só então o renomeia para o nome final.
@@ -340,6 +416,17 @@ fn sync_file(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_upload_marker_expires_after_30_days() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(12, 0, 0).unwrap();
+        assert!(is_upload_marker("_enviando-Fotos_20261222_110000", now));
+        assert!(is_upload_marker("_enviando-Fotos_20261125_110000", now));
+        assert!(!is_upload_marker("_enviando-Fotos_20261101_110000", now));
+        assert!(is_upload_marker("_enviando-sem data", now), "in doubt, nothing is deleted");
+        assert!(is_upload_marker("_enviando-ação", now));
+        assert!(!is_upload_marker("Fotos_20261222_110000.manifest.json", now));
+    }
     use crate::backup::utils::FileState;
     use crate::models::{
         BackupFormat, BackupMode, GFSConfig, JobCloudOption, JobConfig, JobVssOption,

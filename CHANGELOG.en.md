@@ -22,6 +22,8 @@ Data loss fixes. Update as soon as you can.
 - Changing the destination, name or cloud of a job makes a complete backup in the new place. Before, the job could answer "no changes" and leave the destination empty.
 - Block cleanup deletes nothing if it cannot read every backup, and keeps the blocks that another computer or destination uses in the same cloud folder.
 - Blocks that disappeared from the cloud, or stayed in another account, are sent again.
+- Changing the Google Drive account, or the FTP or SFTP user, sends everything to the new place. Before, the job could answer "no changes".
+- **Two computers in the same cloud folder:** block cleanup waits for the other one to finish sending. Update all of them, because 1.0.1 does not say that it is sending.
 - A job with a dot in its name (`site.com`) in zip format no longer writes to the same file every time. The form refuses a repeated name, retention 0 and an invalid cron expression, and accepts the usual 5-field cron (`0 3 * * *`).
 - If `config.json` cannot be read, the program says so instead of erasing every job.
 - **FTP:** accounts that do not start in `/` can restore what they sent, and nested folders work in Blocks mode.

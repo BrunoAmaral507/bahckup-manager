@@ -73,11 +73,12 @@ function Test-Protected([string]$app) {
     $conta = [Security.Principal.WindowsIdentity]::GetCurrent().User
     $regras = (Get-Acl "$app\data").GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     Assert-That 'a conta da sessao pode gravar em data' ([bool]($regras | Where-Object { $_.IdentityReference -eq $conta -and $_.FileSystemRights -band 'Write' }))
-    schtasks /Create /TN teste-system /RU SYSTEM /SC ONCE /ST 00:00 /F /TR "cmd /c echo x> \`"$app\data\system.txt\`"" 2>$null | Out-Null
-    schtasks /Run /TN teste-system | Out-Null
+    $acaoSystem = New-ScheduledTaskAction -Execute cmd.exe -Argument "/c echo x> `"$app\data\system.txt`""
+    Register-ScheduledTask teste-system -User SYSTEM -Action $acaoSystem -Force | Out-Null
+    Start-ScheduledTask teste-system
     for ($i = 0; $i -lt 20 -and -not (Test-Path "$app\data\system.txt"); $i++) { Start-Sleep 1 }
     Assert-That 'SYSTEM pode gravar em data' (Test-Path "$app\data\system.txt")
-    schtasks /Delete /TN teste-system /F | Out-Null
+    Unregister-ScheduledTask teste-system -Confirm:$false
 }
 
 foreach ($app in 'C:\Program Files\Bahckup Manager', 'C:\Bahman') {

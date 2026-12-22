@@ -172,6 +172,22 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         }
     }
 
+    let mut account = old_catalog.account.clone();
+    if is_incremental || is_deduplicated || is_smart_full {
+        let cloud = resolve_cloud_settings(job, global_settings, &app_config.cloud_profiles);
+        if let Some(cloud) = cloud.filter(|c| c.provider == crate::models::CloudProvider::GoogleDrive) {
+            match cloud::gdrive::account_id(&cloud).await {
+                Ok(id) => account = id,
+                Err(e) => { let _ = tx.send(format!("Não foi possível conferir a conta do Google Drive: {}", e)); }
+            }
+        }
+        if old_catalog.account_changed(&account) {
+            let _ = tx.send("A conta do Google Drive mudou: este backup envia tudo para a conta nova.".to_string());
+            old_catalog = FileCatalog::default();
+            is_first_backup = true;
+        }
+    }
+
     let exclude_set = build_exclude_set(&job.exclude_rules);
 
     let mut current_catalog = HashMap::new();
@@ -508,7 +524,7 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
                 (true, true) => 1,
                 (true, false) => old_catalog.since_full + 1,
             };
-            let catalog_to_save = FileCatalog { files: current_catalog, variante, target, fulls, since_full };
+            let catalog_to_save = FileCatalog { files: current_catalog, variante, target, fulls, since_full, account };
             if let Ok(catalog_json) = serde_json::to_string(&catalog_to_save) {
                 if let Err(e) = fs::write(&catalog_path, catalog_json) {
                     let _ = tx.send(format!("AVISO: Falha ao salvar catálogo: {}", e));
@@ -555,7 +571,17 @@ pub fn job_target(
     profiles: &[crate::models::CloudProfile],
 ) -> String {
     let cloud = resolve_cloud_settings(job, global_settings, profiles)
-        .map(|c| crate::backup::utils::cloud_scope_key(&c, cloud_folder_of(job, global_settings)))
+        .map(|c| {
+            let scope = crate::backup::utils::cloud_scope_key(&c, cloud_folder_of(job, global_settings));
+            match c.provider {
+                // Each login may start in its own folder. Hashed: the login is stored as a secret.
+                crate::models::CloudProvider::Ftp | crate::models::CloudProvider::Sftp => {
+                    use sha2::Digest;
+                    format!("{}|{:x?}", scope, &sha2::Sha256::digest(c.access_key.as_bytes())[..8])
+                }
+                _ => scope,
+            }
+        })
         .unwrap_or_default();
     format!("{}|{}|{}", local_destination(job, global_settings), job.name, cloud)
 }

@@ -67,6 +67,22 @@ impl Remote {
         }
     }
 
+    /// Writes a small file, creating its folder if needed.
+    pub async fn write(&self, path: &str, data: &[u8]) -> Result<(), String> {
+        match self {
+            Remote::Dal(op) => op.write(path, data.to_vec()).await.map(|_| ()).map_err(|e| e.to_string()),
+            Remote::Sftp(session) => {
+                use tokio::io::AsyncWriteExt;
+                if let Some((dir, _)) = path.rsplit_once('/') {
+                    sftp::make_dirs(session, dir).await;
+                }
+                let mut file = session.create(path).await.map_err(|e| e.to_string())?;
+                file.write_all(data).await.map_err(|e| e.to_string())?;
+                file.shutdown().await.map_err(|e| e.to_string())
+            }
+        }
+    }
+
     pub async fn delete(&self, path: &str) -> Result<(), String> {
         match self {
             Remote::Dal(op) => op.delete(path).await.map_err(|e| e.to_string()),

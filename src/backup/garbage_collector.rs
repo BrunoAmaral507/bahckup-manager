@@ -141,10 +141,9 @@ fn local_active_hashes(base_dest: &Path) -> Result<(HashSet<String>, HashSet<Str
 
 /// Deletes the remote `orphans` and returns the ones deleted. The remote folder may also hold
 /// backups of another PC or destination, so blocks used by its other manifests are kept, and
-/// nothing is deleted if one of them cannot be read.
+/// nothing is deleted if one of them cannot be read or while another backup is being sent.
 ///
-/// shortcut: a backup another PC is sending right now has no manifest yet, so its blocks do not
-/// count; needs a lock in the remote folder if that ever happens in practice.
+/// shortcut: a computer still on 1.0.1 leaves no marker while it sends; gone once all update.
 async fn delete_remote_orphans(
     cloud: &CloudSettings,
     folder: &str,
@@ -153,11 +152,17 @@ async fn delete_remote_orphans(
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<Vec<String>, String> {
     use crate::backup::cloud::{cloud_path, Remote};
+    let is_manifest = |name: &String| name.ends_with(".manifest.json");
+    let sending = |names: &HashSet<String>| {
+        let now = chrono::Utc::now().naive_utc();
+        names.iter().any(|name| crate::backup::deduplication::is_upload_marker(name, now))
+    };
     let remote = Remote::connect(cloud).await?;
+    let known = remote.list(folder).await?;
     let mut in_use = HashSet::new();
-    for name in remote.list(folder).await? {
-        if name.ends_with(".manifest.json") && !local_manifests.contains(&name) {
-            let content = remote.read(&cloud_path(folder, &name)).await.map_err(|e| format!("{}: {}", name, e))?;
+    if !sending(&known) {
+        for name in known.iter().filter(|name| is_manifest(name) && !local_manifests.contains(*name)) {
+            let content = remote.read(&cloud_path(folder, name)).await.map_err(|e| format!("{}: {}", name, e))?;
             add_manifest_hashes(&content, &mut in_use).map_err(|e| format!("{}: {}", name, e))?;
         }
     }
@@ -165,7 +170,16 @@ async fn delete_remote_orphans(
 
     let stored = remote.list(&cloud_path(folder, "blocks")).await?;
     let mut deleted = Vec::new();
-    for hash in orphans.iter() {
+    for (i, hash) in orphans.iter().enumerate() {
+        // Again right before deleting, and from time to time: a backup may have started, or
+        // started and finished, since the manifests were read.
+        if i % 50 == 0 {
+            let names = remote.list(folder).await?;
+            if sending(&names) || names.iter().any(|name| is_manifest(name) && !known.contains(name)) {
+                let _ = tx.send("GC Nuvem adiado: outro backup está usando a mesma pasta da nuvem.".to_string());
+                break;
+            }
+        }
         if stored.contains(hash) {
             if let Err(e) = remote.delete(&cloud_path(folder, &format!("blocks/{}", hash))).await {
                 let _ = tx.send(format!("GC Nuvem: Erro ao deletar {}: {}", hash, e));

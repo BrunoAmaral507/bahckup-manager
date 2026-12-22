@@ -656,6 +656,45 @@ async fn cloud_suite(profile_name: &str) {
     };
     report.push((format!("Dedup / Direto depois de esvaziar a nuvem: restauração={}", restored), restored == "ok"));
 
+    // While another computer sends to the same folder, nothing is deleted there. A marker from
+    // two months ago is of a computer that is gone.
+    let api = crate::backup::cloud::Remote::connect(&profile.settings).await.unwrap();
+    let marker = |age: i64| {
+        let date = chrono::Utc::now() - chrono::Duration::days(age);
+        format!("{}/_enviando-OutroPC_{}", sub, date.format("%Y%m%d_%H%M%S"))
+    };
+    let blocks = || async { api.list(&format!("{}/blocks", sub)).await.unwrap().len() };
+    let in_use = blocks().await;
+    let live = marker(0);
+    api.write(&live, b"x").await.unwrap();
+    write(&src.join("grande.bin"), &pseudo_random(9 * 1024 * 1024 + 123, 5));
+    next_second().await;
+    let r = run(&j, &gs).await;
+    let postponed = r.has_message("GC Nuvem adiado") && blocks().await > in_use;
+    api.delete(&live).await.unwrap();
+    api.write(&marker(60), b"x").await.unwrap();
+    write(&src.join("a.txt"), b"depois do outro PC");
+    next_second().await;
+    run(&j, &gs).await;
+    let cleaned = blocks().await == in_use;
+    let own_left = api.list(&sub).await.unwrap().iter().any(|n| n.starts_with("_enviando-NuvemDedupRet"));
+    let line = format!("Limpeza com outro PC enviando: adiada={} feita depois={} marcador próprio sobrou={}", postponed, cleaned, own_left);
+    eprintln!("[{}] {}", profile_name, line);
+    report.push((line, postponed && cleaned && !own_left));
+
+    // A block deleted by someone else during the upload is noticed at the end.
+    let snap = snapshots(&dest, &j).remove(0);
+    let manifest: crate::backup::deduplication::BlockManifest = serde_json::from_slice(&fs::read(&snap.path).unwrap()).unwrap();
+    let block = manifest.files["a.txt"].blocks[0].clone();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let whole = crate::backup::deduplication::finish_upload(&profile.settings, &sub, &snap.display_name, &manifest, &tx).await;
+    api.delete(&format!("{}/blocks/{}", sub, block)).await.unwrap();
+    let broken = crate::backup::deduplication::finish_upload(&profile.settings, &sub, &snap.display_name, &manifest, &tx).await;
+    let manifest_left = api.list(&sub).await.unwrap().contains(&format!("{}.manifest.json", snap.display_name));
+    let line = format!("Bloco apagado durante o envio: inteiro={:?} faltando={:?} manifesto na nuvem={}", whole, broken, manifest_left);
+    eprintln!("[{}] {}", profile_name, line);
+    report.push((line, whole.is_ok() && broken.is_err() && !manifest_left));
+
     // Two destinations sharing one remote folder: when the first one drops an old backup, the
     // blocks the second one still uses must stay.
     let sub = format!("{}/dois-destinos", folder);
