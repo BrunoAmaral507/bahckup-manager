@@ -81,7 +81,7 @@ pub fn authorize_google_drive(client_id: &str, client_secret: &str) -> Result<St
     trocar_codigo_por_token(GOOGLE_TOKEN_URL, &body)
 }
 
-const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
+pub(crate) const GOOGLE_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 
 /// Troca o código de autorização pelo refresh token. O endereço vem por parâmetro para o
 /// teste poder apontá-lo a um servidor local — fixo em `oauth2.googleapis.com`, este

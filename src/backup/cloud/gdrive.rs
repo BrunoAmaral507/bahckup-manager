@@ -26,6 +26,9 @@ pub struct ResumableUploader<'a> {
     cloud: &'a CloudSettings,
     op: &'a opendal::Operator,
     client: reqwest::Client,
+    /// Addresses of Google, as fields so the tests can point them to a local server.
+    api: String,
+    token_url: String,
     /// Access token and when it was obtained.
     token: Option<(String, Instant)>,
     /// Caminho da pasta ("a/b") → id no Drive; evita refazer a busca a cada arquivo.
@@ -38,7 +41,15 @@ impl<'a> ResumableUploader<'a> {
             .timeout(Duration::from_secs(300))
             .build()
             .map_err(|e| format!("Erro ao criar client HTTP: {}", e))?;
-        Ok(Self { cloud, op, client, token: None, folder_ids: HashMap::new() })
+        Ok(Self {
+            cloud,
+            op,
+            client,
+            api: "https://www.googleapis.com".to_string(),
+            token_url: crate::backup::oauth::GOOGLE_TOKEN_URL.to_string(),
+            token: None,
+            folder_ids: HashMap::new(),
+        })
     }
 
     /// Envia `local_path` para `remote_path` ("pasta/sub/arquivo"), lendo no máximo um
@@ -143,7 +154,7 @@ impl<'a> ResumableUploader<'a> {
             url_encode(&self.cloud.refresh_token),
         );
         let res = self.client
-            .post("https://oauth2.googleapis.com/token")
+            .post(&self.token_url)
             .header("Content-Type", "application/x-www-form-urlencoded")
             .body(body)
             .send()
@@ -203,8 +214,8 @@ impl<'a> ResumableUploader<'a> {
             escaped, parent, FOLDER_MIME
         );
         let url = format!(
-            "https://www.googleapis.com/drive/v3/files?q={}&fields=files(id)&pageSize=1",
-            url_encode(&q)
+            "{}/drive/v3/files?q={}&fields=files(id)&pageSize=1",
+            self.api, url_encode(&q)
         );
         let res = self.client.get(&url).bearer_auth(&token).send().await
             .map_err(|e| format!("Erro ao localizar pasta '{}' no Google Drive: {}", name, e))?;
@@ -223,7 +234,7 @@ impl<'a> ResumableUploader<'a> {
         let token = self.access_token().await?;
         let meta = serde_json::json!({ "name": name, "parents": [parent_id] });
         let res = self.client
-            .post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id")
+            .post(format!("{}/upload/drive/v3/files?uploadType=resumable&fields=id", self.api))
             .bearer_auth(&token)
             .header("Content-Type", "application/json; charset=UTF-8")
             .header("X-Upload-Content-Length", total.to_string())
@@ -289,5 +300,79 @@ mod tests {
         let start = Instant::now();
         assert!(token_is_fresh(start, start + Duration::from_secs(49 * 60)));
         assert!(!token_is_fresh(start, start + Duration::from_secs(51 * 60)));
+    }
+
+    /// Google refuses the token in the middle of a file: the upload gets a new one and goes on
+    /// from the byte Google confirmed.
+    #[tokio::test]
+    async fn a_token_that_expires_mid_file_is_renewed_and_the_upload_completes() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        // (bytes received in order, tokens given out)
+        let state = Arc::new(Mutex::new((Vec::<u8>::new(), 0u32)));
+        let (server_state, session) = (state.clone(), format!("{}/session", base));
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let (state, session) = (server_state.clone(), session.clone());
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = socket.read_u8().await else { return };
+                        head.push(b);
+                    }
+                    let head = String::from_utf8(head).unwrap().to_lowercase();
+                    let header = |name: &str| {
+                        head.lines().find_map(|l| l.strip_prefix(name)).map(|v| v.trim().to_string()).unwrap_or_default()
+                    };
+                    let mut body = vec![0u8; header("content-length:").parse().unwrap_or(0)];
+                    socket.read_exact(&mut body).await.unwrap();
+                    let (status, extra, text) = {
+                        let mut s = state.lock().unwrap();
+                        let current = header("authorization:") == format!("bearer t{}", s.1);
+                        if head.starts_with("post /token") {
+                            s.1 += 1;
+                            ("200 OK", String::new(), format!(r#"{{"access_token":"t{}"}}"#, s.1))
+                        } else if head.starts_with("post /upload") {
+                            ("200 OK", format!("Location: {}\r\n", session), String::new())
+                        } else if !current || (s.1 == 1 && !s.0.is_empty()) {
+                            ("401 Unauthorized", String::new(), String::new())
+                        } else {
+                            let range = header("content-range: bytes");
+                            let total: usize = range.rsplit('/').next().unwrap().parse().unwrap();
+                            if !range.starts_with('*') {
+                                assert!(range.starts_with(&format!("{}-", s.0.len())), "out of order: {}", range);
+                                s.0.extend(body);
+                            }
+                            if s.0.len() == total {
+                                ("200 OK", String::new(), String::new())
+                            } else {
+                                ("308 Resume Incomplete", format!("Range: bytes=0-{}\r\n", s.0.len() - 1), String::new())
+                            }
+                        }
+                    };
+                    let answer = format!("HTTP/1.1 {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}", status, extra, text.len(), text);
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("big.zip");
+        let content: Vec<u8> = (0..CHUNK_SIZE * 2 + 1000).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&file, &content).unwrap();
+
+        let cloud = CloudSettings::default();
+        let op = opendal::Operator::new(opendal::services::Memory::default()).unwrap();
+        let mut uploader = ResumableUploader::new(&cloud, &op).unwrap();
+        uploader.api = base.clone();
+        uploader.token_url = format!("{}/token", base);
+        uploader.upload(&file, "big.zip", None).await.unwrap();
+
+        let state = state.lock().unwrap();
+        assert!(state.0 == content, "the file arrived whole and in order");
+        assert_eq!(state.1, 2, "one token at the start, another when the first was refused");
     }
 }
