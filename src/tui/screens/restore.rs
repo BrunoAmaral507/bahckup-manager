@@ -94,7 +94,7 @@ pub fn handle_restore_keys(
                         return;
                     }
 
-                    let snapshot = app.restore.snapshots[app.restore.selected_snapshot].clone();
+                    let set = app.selected_restore_set();
                     let dest = app.restore.dest.clone();
                     let password = app.restore.password.clone();
                     let global_key = app.config.global_settings.encryption_key.clone();
@@ -113,11 +113,11 @@ pub fn handle_restore_keys(
                     // H: roda fora da thread de desenho. A tela continua viva, mostrando
                     // o aviso de "restaurando..." e as mensagens de progresso conforme
                     // chegam; o resultado final é tratado no laço principal da TUI.
-                    let name = snapshot.display_name.clone();
+                    let name = set[0].display_name.clone();
                     let owned_key = derived_key;
                     app.spawn_restore(name, false, move |tx| {
-                        crate::backup::restore::execute_restore(
-                            &snapshot,
+                        crate::backup::execute_restore_set(
+                            &set,
                             std::path::Path::new(&dest),
                             owned_key.as_ref(),
                             is_compressed,
@@ -206,6 +206,14 @@ pub fn ui_restore(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
                         Style::default().fg(COLOR_MUTED),
                     ),
                 ]));
+
+                let set = app.selected_restore_set().len();
+                if set > 1 {
+                    lines.push(Line::from(Span::styled(
+                        format!("     {}", locale.restore_set_notice.replace("{}", &set.to_string())),
+                        Style::default().fg(COLOR_WARNING),
+                    )));
+                }
 
                 if is_selected {
                     lines.push(Line::from(Span::styled(

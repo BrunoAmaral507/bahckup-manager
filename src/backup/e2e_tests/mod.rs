@@ -284,7 +284,7 @@ pub(super) fn derive(key: &str) -> Option<[u8; 32]> {
 /// extraem direto no destino) — ver `local::e2e_folder_restore_lands_in_chosen_folder`.
 pub(super) fn restore(snapshot: &RestoreSnapshot, into: &Path, key: Option<&[u8; 32]>, compressed: bool) -> Result<PathBuf, String> {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    crate::backup::execute_restore(snapshot, into, key, compressed, &tx)?;
+    crate::backup::execute_restore_set(std::slice::from_ref(snapshot), into, key, compressed, &tx)?;
     let nested = into.join(&snapshot.display_name);
     if snapshot.kind == crate::backup::SnapshotKind::Folder && nested.is_dir() {
         Ok(nested)

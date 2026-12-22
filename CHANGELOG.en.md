@@ -14,7 +14,8 @@ Data loss fixes. Update as soon as you can.
 
 **What changed**
 
-- Retention no longer applies to **Incremental** mode: it deleted the first backup, the only copy of the files that never changed. Disk use now grows; delete old copies by hand or use Blocks mode.
+- **Incremental retention** no longer deletes files that another backup needs. It deleted the first backup, the only copy of the files that never changed. The job now makes a complete copy once in as many backups as retention keeps, and only then do the older ones go. With a limit of 5, up to 9 backups are kept and, for a while, two complete copies. **A low limit on a frequent job copies everything many times:** a limit of 3, every hour, is a complete copy every 3 hours.
+- **Restoring an Incremental backup** brings every file of that date at once. Before, only the ones copied in that run came back. Files already deleted from the source may come back.
 - A restore that fails (wrong password, damaged file, network) leaves the current files as they were.
 - Opening and confirming a Settings field without changing it no longer replaces the encryption key or the Telegram token.
 - A source with no files, such as a disk that was not mounted, is now an error, and a backup interrupted halfway no longer counts as a backup. Both could push the good ones out of retention.

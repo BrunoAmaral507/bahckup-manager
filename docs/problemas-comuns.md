@@ -34,6 +34,10 @@ O backup foi feito antes de uma troca de senha. Digite a senha antiga na tela de
 
 A origem está vazia ou as exclusões tiram tudo. O caso mais comum é um disco externo ou de rede que não foi montado.
 
+## Os backups Incrementais antigos não são apagados
+
+Eles saem quando uma cópia completa **sem falhas** os substitui. Se o log diz "Cópia completa com falhas", algum arquivo não pôde ser lido, e a única cópia dele pode estar num backup antigo. Ligue o VSS, ou exclua da tarefa o arquivo que vive em uso.
+
 ## Dois computadores com a mesma nuvem
 
 Dê nomes diferentes às tarefas ou use uma pasta remota para cada computador. Com o mesmo nome na mesma pasta, a retenção de um apaga os backups do outro.

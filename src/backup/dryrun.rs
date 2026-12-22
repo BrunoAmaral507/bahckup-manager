@@ -11,6 +11,8 @@ pub struct DryRunReport {
     pub deleted_files: Vec<String>,
     pub total_bytes_to_copy: u64,
     pub estimated_duration_secs: f64,
+    /// Incremental: how many backups until the next complete copy. 0 = this one.
+    pub next_full_in: Option<u32>,
 }
 
 pub fn run_dry_run(
@@ -67,6 +69,17 @@ pub fn run_dry_run(
         }
     }
 
+    let mut next_full_in = None;
+    if job.backup_mode == crate::models::BackupMode::IncrementalFile {
+        let every = crate::backup::retention::full_copy_every(job, global_settings);
+        if old_catalog.full_due(every) {
+            next_full_in = Some(0);
+            total_bytes_to_copy = current_catalog.values().map(|state| state.size).sum();
+        } else if every > 0 {
+            next_full_in = Some(every - old_catalog.since_full);
+        }
+    }
+
     let speed_mb_s = 100.0;
     let mb_to_copy = total_bytes_to_copy as f64 / 1_048_576.0;
     let estimated_duration_secs = mb_to_copy / speed_mb_s;
@@ -78,5 +91,6 @@ pub fn run_dry_run(
         deleted_files,
         total_bytes_to_copy,
         estimated_duration_secs,
+        next_full_in,
     })
 }

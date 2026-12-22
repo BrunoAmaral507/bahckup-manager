@@ -329,6 +329,7 @@ async fn e2e_dry_run_reports_changes() {
 
     let before = crate::backup::run_dry_run(&j, &gs, &[]).unwrap();
     assert_eq!(before.new_files.len(), tree_hashes(&src).len(), "sem catálogo, tudo é novo");
+    assert_eq!(before.next_full_in, Some(0), "the first one copies everything");
 
     run(&j, &gs).await.ok();
     next_second().await;
@@ -339,6 +340,9 @@ async fn e2e_dry_run_reports_changes() {
     assert_eq!(report.new_files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), vec!["novo.txt"]);
     assert_eq!(report.modified_files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
     assert_eq!(report.deleted_files, vec!["vazio.dat".to_string()]);
+    let mut j3 = j.clone();
+    j3.retention_limit = 3;
+    assert_eq!(crate::backup::run_dry_run(&j3, &gs, &[]).unwrap().next_full_in, Some(2));
     assert_eq!(snapshots(&dest, &j).len(), 1, "dry run não pode gravar nada");
 }
 
@@ -636,7 +640,7 @@ async fn e2e_folder_restore_lands_in_chosen_folder() {
 
     let out = w.path().join("escolhida");
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    crate::backup::execute_restore(&snapshots(&dest, &j)[0], &out, None, false, &tx).unwrap();
+    crate::backup::execute_restore_set(&snapshots(&dest, &j)[..1], &out, None, false, &tx).unwrap();
     assert!(out.join("a.txt").exists(), "arquivos ficaram em {:?} em vez da pasta escolhida", fs::read_dir(&out).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
 }
 
@@ -820,29 +824,140 @@ async fn e2e_modo_completo_com_senha_avisa_que_nao_cifra() {
     assert!(run(&j, &gs).await.has_message("não é cifrado"));
 }
 
-/// Retention must not delete the first incremental backup: it is the only copy of the files
-/// that never changed.
-#[tokio::test]
-async fn incremental_backups_past_the_limit_still_rebuild_the_source() {
+/// Every incremental backup that retention keeps must still rebuild the source of its day, and
+/// the ones nobody needs must go.
+async fn incremental_retention(format: BackupFormat, mode: RetentionMode) {
     let _db = db_lock();
     let w = workdir();
     let src = make_source(w.path());
     let dest = w.path().join("destino");
     let gs = global_settings(&dest);
-    let mut j = job("IncLimite", &src, &dest, BackupMode::IncrementalFile, BackupFormat::Folder);
+    let mut j = job("IncLimite", &src, &dest, BackupMode::IncrementalFile, format);
+    j.retention_mode = mode;
     j.retention_limit = 3;
+    // All backups are from today, so GFS wants only the newest: a complete copy every 3.
+    j.gfs_config = GFSConfig { keep_daily: 1, keep_weekly: 1, keep_monthly: 1 };
     let _c = CatalogGuard(j.job_id.clone());
-    for i in 0..5 {
+
+    let mut days = BTreeMap::new();
+    let mut kept = Vec::new();
+    for i in 1..=7 {
         fs::write(src.join("a.txt"), format!("versao {}", i)).unwrap();
-        assert_eq!(run(&j, &gs).await.ok().status, "SUCCESS");
+        fs::write(src.join(format!("novo{}.txt", i)), format!("{}", i)).unwrap();
+        let r = run(&j, &gs).await;
+        assert_eq!(r.ok().status, "SUCCESS");
+        assert_eq!(r.has_message("cópia completa"), i % 3 == 1, "backup {}: {:?}", i, r.messages);
+
+        let snaps = snapshots(&dest, &j);
+        days.insert(snaps[0].display_name.clone(), (i, tree_hashes(&src)));
+        kept.push(snaps.iter().rev().map(|s| days[&s.display_name].0).collect::<Vec<_>>());
+        let catalog = saved_catalog(&j);
+        for (n, snap) in snaps.iter().enumerate() {
+            let out = w.path().join(format!("r{}-{}", i, n));
+            let set = crate::backup::restore_set(&snaps, n, &catalog.fulls);
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            crate::backup::execute_restore_set(&set, &out, None, false, &tx).unwrap();
+            assert_trees_eq(&tree_hashes(&out), &days[&snap.display_name].1, &snap.display_name);
+        }
         next_second().await;
     }
+    let expected: [&[i32]; 7] = match mode {
+        RetentionMode::Simple => [&[1], &[1, 2], &[1, 2, 3], &[1, 2, 3, 4], &[1, 2, 3, 4, 5], &[4, 5, 6], &[4, 5, 6, 7]],
+        RetentionMode::GFS => [&[1], &[1, 2], &[1, 2, 3], &[4], &[4, 5], &[4, 5, 6], &[7]],
+    };
+    assert_eq!(kept, expected);
+}
 
-    let out = w.path().join("r");
-    for snap in snapshots(&dest, &j).iter().rev() {
-        restore(snap, &out, None, false).unwrap();
+fn saved_catalog(j: &crate::models::JobConfig) -> crate::backup::FileCatalog {
+    let path = crate::system::get_data_dir().join(format!("catalog_{}.json", j.job_id));
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn incremental_retention_simple_folder() {
+    incremental_retention(BackupFormat::Folder, RetentionMode::Simple).await;
+}
+
+#[tokio::test]
+async fn incremental_retention_gfs_zip() {
+    incremental_retention(BackupFormat::Zip, RetentionMode::GFS).await;
+}
+
+/// The catalog of another mode knows the files, but there is no incremental copy of them yet.
+#[tokio::test]
+async fn a_job_that_changes_to_incremental_starts_with_a_complete_copy() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let mut j = job("TrocaModo", &src, &dest, BackupMode::SmartFull, BackupFormat::Folder);
+    let _c = CatalogGuard(j.job_id.clone());
+    run(&j, &gs).await.ok();
+    next_second().await;
+    j.backup_mode = BackupMode::IncrementalFile;
+    fs::write(src.join("a.txt"), "mudou").unwrap();
+    run(&j, &gs).await.ok();
+    assert_trees_eq(&restore_latest(&dest, &j, &w.path().join("r"), None, false), &tree_hashes(&src), "troca de modo");
+}
+
+/// A complete copy that missed a file cannot retire the older backups: one of them may have the
+/// only copy of that file.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_incomplete_full_copy_does_not_retire_older_backups() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let mut j = job("IncFalha", &src, &dest, BackupMode::IncrementalFile, BackupFormat::Folder);
+    j.retention_limit = 2;
+    let _c = CatalogGuard(j.job_id.clone());
+    let mut lock = None;
+    for i in 1..=6 {
+        fs::write(src.join("a.txt"), format!("versao {}", i)).unwrap();
+        if i == 3 {
+            // Locked from the second complete copy on.
+            lock = Some(super::special::lock_exclusively(&src.join("grande.bin")));
+        }
+        run(&j, &gs).await.ok();
+        next_second().await;
     }
-    assert_eq!(tree_hashes(&out), tree_hashes(&src));
+    assert_eq!(snapshots(&dest, &j).len(), 6, "nothing can go while the copies have failures");
+    drop(lock);
+    for i in 7..=9 {
+        fs::write(src.join("a.txt"), format!("versao {}", i)).unwrap();
+        run(&j, &gs).await.ok();
+        next_second().await;
+    }
+    assert!(snapshots(&dest, &j).len() <= 3, "a complete copy frees the older ones");
+}
+
+/// The newest version of each file is restored first, so a failure in an older backup of the set
+/// never leaves an old version over a current file.
+#[tokio::test]
+async fn a_set_that_fails_midway_never_puts_an_old_version_in_place() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let j = job("ConjuntoFalha", &src, &dest, BackupMode::IncrementalFile, BackupFormat::Zip);
+    let _c = CatalogGuard(j.job_id.clone());
+    for i in 1..=3 {
+        fs::write(src.join("a.txt"), format!("versao {}", i)).unwrap();
+        run(&j, &gs).await.ok();
+        next_second().await;
+    }
+    let before = tree_hashes(&src);
+    let snaps = snapshots(&dest, &j);
+    fs::write(&snaps[1].path, b"zip danificado").unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let set = crate::backup::restore_set(&snaps, 0, &saved_catalog(&j).fulls);
+    assert_eq!(set.len(), 3);
+    assert!(crate::backup::execute_restore_set(&set, &src, None, false, &tx).is_err());
+    assert_eq!(tree_hashes(&src), before);
 }
 
 /// The restore screen offers the source folder as destination: a restore that fails must leave

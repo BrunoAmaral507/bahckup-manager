@@ -225,6 +225,10 @@ pub struct Locale {
     pub msg_startup_error: &'static str,
     pub msg_switch_snapshot: &'static str,
     pub msg_restore_warn: &'static str,
+    pub restore_set_notice: &'static str,
+    pub full_copy_every: &'static str,
+    pub dry_run_full_now: &'static str,
+    pub dry_run_full_in: &'static str,
     pub msg_dry_run_start: &'static str,
     /// Mostrada ao pedir backup sem daemon no ar. A TUI nao executa backup: ela so marca
     /// o horario no config.json, e sem daemon a tecla nao produziria nada nem avisaria.
@@ -552,6 +556,10 @@ pub const PT_BR: Locale = Locale {
     msg_startup_error: "Erro ao configurar o início automático:",
     msg_switch_snapshot: "←→ para trocar snapshot",
     msg_restore_warn: "⚠ AVISO: Os arquivos neste caminho serão SUBSTITUÍDOS.",
+    restore_set_notice: "Usa {} backups. Arquivos já apagados da origem podem voltar.",
+    full_copy_every: "cópia completa a cada {} backups",
+    dry_run_full_now: "↻ Este backup será uma cópia completa.",
+    dry_run_full_in: "↻ Backups até a próxima cópia completa:",
     msg_dry_run_start: "Iniciando simulação de backup...",
     msg_daemon_offline: "O serviço de backup não está em execução - o backup não foi iniciado. Ligue \"Iniciar com o Windows\" nas Configurações ou reabra o programa.",
 
@@ -875,6 +883,10 @@ pub const EN: Locale = Locale {
     msg_startup_error: "Error configuring automatic start:",
     msg_switch_snapshot: "←→ to switch snapshot",
     msg_restore_warn: "⚠ WARNING: Files in this path will be OVERWRITTEN.",
+    restore_set_notice: "Uses {} backups. Files already deleted from the source may come back.",
+    full_copy_every: "complete copy every {} backups",
+    dry_run_full_now: "↻ This backup will be a complete copy.",
+    dry_run_full_in: "↻ Backups until the next complete copy:",
     msg_dry_run_start: "Starting backup simulation...",
     msg_daemon_offline: "The backup service is not running - the backup was not started. Turn on \"Start with Windows\" in Settings or reopen the program.",
 

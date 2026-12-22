@@ -37,7 +37,7 @@ Cada tarefa tem uma origem, um destino, um agendamento e um modo:
 | **Blocos** (deduplicado) | Blocos únicos; arquivos repetidos ou iguais entre backups ocupam espaço uma vez só | **Sim**, se houver senha |
 | Completo | Tudo, em zip ou pasta, a cada execução | Não |
 | Completo inteligente | Tudo, mas só quando algo mudou | Não |
-| Incremental | Só os arquivos novos ou alterados | Não |
+| Incremental | Só os arquivos novos ou alterados, com uma cópia completa de tempos em tempos | Não |
 
 **Sobre a senha de criptografia:**
 
@@ -51,7 +51,7 @@ Cada tarefa tem uma origem, um destino, um agendamento e um modo:
 - **Envio direto para a nuvem** ou com cópia local antes.
 - **Arquivos em uso** copiados por Shadow Copy (VSS), só no Windows.
 - **Compressão** ZSTD no modo Blocos e **criptografia** AES-256-GCM com Argon2id.
-- **Retenção** por quantidade ou GFS (diária, semanal e mensal), no disco e na nuvem. O modo Incremental guarda tudo.
+- **Retenção** por quantidade ou GFS (diária, semanal e mensal), no disco e na nuvem. No Incremental, a cópia completa se repete a cada tantos backups quantos a retenção guarda, e os anteriores a ela só saem quando nenhum backup guardado precisa deles.
 - **Agendamento** por intervalo ou expressão cron (`0 3 * * *`).
 - **Restauração** completa ou de arquivos escolhidos, simulação e verificação de integridade.
 - **Notificações** por Telegram e webhook JSON.

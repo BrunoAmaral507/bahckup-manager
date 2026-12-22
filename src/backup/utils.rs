@@ -15,6 +15,14 @@ pub struct FileCatalog {
     /// this blank, so the first backup after the update copies everything once.
     #[serde(default)]
     pub target: String,
+    /// Incremental: names of the backups that hold every file, with no failure. Retention and
+    /// restore need them to know where the set of a backup starts.
+    #[serde(default)]
+    pub fulls: Vec<String>,
+    /// Incremental: how many backups since the last complete copy, counting it. 0 in the other
+    /// modes, so a job that changes to Incremental starts with a complete copy.
+    #[serde(default)]
+    pub since_full: u32,
 }
 
 impl FileCatalog {
@@ -22,6 +30,12 @@ impl FileCatalog {
     pub fn load(job_id: &str, target: &str) -> Option<Self> {
         let data = fs::read_to_string(crate::system::get_data_dir().join(format!("catalog_{}.json", job_id))).ok()?;
         serde_json::from_str::<Self>(&data).ok().filter(|c| c.target == target)
+    }
+
+    /// Whether the next Incremental copies every file, which happens every `every` backups
+    /// (0 = only the first).
+    pub fn full_due(&self, every: u32) -> bool {
+        self.since_full == 0 || (every > 0 && self.since_full >= every)
     }
 }
 

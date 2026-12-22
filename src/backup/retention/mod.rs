@@ -186,23 +186,63 @@ mod tests {
     }
 }
 
-/// Whether retention may delete backups of this job. If not, says why in the log.
-fn may_delete(job: &JobConfig, global: &GlobalSettings, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> bool {
-    // Every incremental backup holds only what changed: the oldest one is the only copy of the
-    // files that never changed since.
-    if job.backup_mode == crate::models::BackupMode::IncrementalFile {
-        let _ = tx.send("Retenção não se aplica ao modo Incremental: cada backup depende dos anteriores.".to_string());
-        return false;
-    }
-    let (mode, limit, gfs) = if job.use_global_limit {
+/// The limits that apply to `job`: its own or the global ones.
+fn policy<'a>(job: &'a JobConfig, global: &'a GlobalSettings) -> (RetentionMode, u32, &'a GFSConfig) {
+    if job.use_global_limit {
         (global.retention_mode, global.retention_limit, &global.gfs_config)
     } else {
         (job.retention_mode, job.retention_limit, &job.gfs_config)
+    }
+}
+
+/// How many backups retention keeps at most. An Incremental job makes a complete copy once in
+/// that many backups.
+pub fn backups_kept(mode: RetentionMode, limit: u32, gfs: &GFSConfig) -> u32 {
+    match mode {
+        RetentionMode::Simple => limit,
+        RetentionMode::GFS => gfs.keep_daily.saturating_add(gfs.keep_weekly).saturating_add(gfs.keep_monthly),
+    }
+}
+
+pub fn full_copy_every(job: &JobConfig, global: &GlobalSettings) -> u32 {
+    let (mode, limit, gfs) = policy(job, global);
+    backups_kept(mode, limit, gfs)
+}
+
+/// The backups that retention deletes, oldest first. `fulls` are the complete copies of an
+/// Incremental job (`FileCatalog::fulls`).
+fn to_delete<K: Clone + Hash + Eq>(
+    mut backups: Vec<(K, DateTime<Utc>)>,
+    job: &JobConfig,
+    global: &GlobalSettings,
+    fulls: &[String],
+) -> Vec<K> {
+    let (mode, limit, gfs) = policy(job, global);
+    backups.sort_by_key(|(_, date)| *date);
+    let mut keep: HashSet<K> = match mode {
+        RetentionMode::Simple => backups.iter().rev().take(limit as usize).map(|(id, _)| id.clone()).collect(),
+        RetentionMode::GFS => compute_gfs_keep_set(&backups, gfs, &global.timezone),
     };
-    let keeps_something = match mode {
-        RetentionMode::Simple => limit > 0,
-        RetentionMode::GFS => gfs.keep_daily > 0 || gfs.keep_weekly > 0 || gfs.keep_monthly > 0,
-    };
+    if job.backup_mode == crate::models::BackupMode::IncrementalFile {
+        // A kept backup only has what changed: it needs all others back to its complete copy, or
+        // every older one when that copy is not known.
+        let fulls: HashSet<DateTime<Utc>> =
+            fulls.iter().filter_map(|name| parse_date_from_name(name, &job.name, &global.timezone, "")).collect();
+        let mut needed = false;
+        for (id, date) in backups.iter().rev() {
+            needed |= keep.contains(id);
+            if needed {
+                keep.insert(id.clone());
+                needed = !fulls.contains(date);
+            }
+        }
+    }
+    backups.into_iter().map(|(id, _)| id).filter(|id| !keep.contains(id)).collect()
+}
+
+/// Whether retention may delete backups of this job. If not, says why in the log.
+fn may_delete(job: &JobConfig, global: &GlobalSettings, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> bool {
+    let keeps_something = full_copy_every(job, global) > 0;
     if !keeps_something {
         let _ = tx.send("Retenção ignorada: o limite 0 apagaria todos os backups.".to_string());
     }
@@ -215,19 +255,10 @@ pub fn apply_retention(
     global_settings: &GlobalSettings,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder: &str,
+    fulls: &[String],
 ) {
-    if !may_delete(job, global_settings, tx) {
-        return;
-    }
-    let mode = if job.use_global_limit {
-        global_settings.retention_mode
-    } else {
-        job.retention_mode
-    };
-
-    match mode {
-        RetentionMode::Simple => local::apply_simple_retention(job, base_dest, global_settings, tx, cloud_folder),
-        RetentionMode::GFS => local::apply_gfs_retention(job, base_dest, global_settings, tx, cloud_folder),
+    if may_delete(job, global_settings, tx) {
+        local::apply_local_retention(job, base_dest, global_settings, tx, cloud_folder, fulls);
     }
 }
 
@@ -237,35 +268,18 @@ pub async fn apply_cloud_retention(
     global_settings: &GlobalSettings,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder_name: &str,
+    fulls: &[String],
 ) {
     if !may_delete(job, global_settings, tx) {
         return;
     }
-    let mode = if job.use_global_limit {
-        global_settings.retention_mode
-    } else {
-        job.retention_mode
-    };
-
-    let limit = if job.use_global_limit {
-        global_settings.retention_limit
-    } else {
-        job.retention_limit
-    };
-    
-    let gfs = if job.use_global_limit {
-        &global_settings.gfs_config
-    } else {
-        &job.gfs_config
-    };
-
     let _ = tx.send("Iniciando retenção na nuvem...".to_string());
-    
+
     if cloud.provider == crate::models::CloudProvider::Ftp {
-        ftp::apply_ftp_retention(job, cloud, global_settings, tx, cloud_folder_name).await;
+        ftp::apply_ftp_retention(job, cloud, global_settings, tx, cloud_folder_name, fulls).await;
         return;
     }
-    
+
     let (backups, op_opt, sftp_opt) = match cloud::get_cloud_backups(job, cloud, &global_settings.timezone, tx, cloud_folder_name).await {
         Ok(res) => res,
         Err(e) => {
@@ -273,34 +287,7 @@ pub async fn apply_cloud_retention(
             return;
         }
     };
-    
-    if backups.is_empty() { return; }
-
-    match mode {
-        RetentionMode::Simple => {
-            let mut sorted = backups.clone();
-            sorted.sort_by_key(|a| a.1); // Antigo -> Novo
-            let excedente = if sorted.len() > limit as usize { sorted.len() - limit as usize } else { 0 };
-            
-            if excedente > 0 {
-                let _ = tx.send(format!("Aplicando retenção simples na nuvem (limite {}). Total: {}", limit, sorted.len()));
-                let to_delete: Vec<_> = sorted.into_iter().take(excedente).map(|(name, _)| name).collect();
-                for name in to_delete {
-                    cloud::delete_cloud_backup(cloud, &name, op_opt.as_ref(), sftp_opt.as_ref(), tx).await;
-                }
-            }
-        },
-        RetentionMode::GFS => {
-            let _ = tx.send(format!("Aplicando retenção GFS na nuvem (D:{}/W:{}/M:{}). Total: {}", gfs.keep_daily, gfs.keep_weekly, gfs.keep_monthly, backups.len()));
-
-            // M: algoritmo centralizado (era copiado 3x: aqui, retenção local e FTP nativo).
-            let to_keep = compute_gfs_keep_set(&backups, gfs, &global_settings.timezone);
-
-            for (name, _) in backups {
-                if !to_keep.contains(&name) {
-                    cloud::delete_cloud_backup(cloud, &name, op_opt.as_ref(), sftp_opt.as_ref(), tx).await;
-                }
-            }
-        }
+    for name in to_delete(backups, job, global_settings, fulls) {
+        cloud::delete_cloud_backup(cloud, &name, op_opt.as_ref(), sftp_opt.as_ref(), tx).await;
     }
 }

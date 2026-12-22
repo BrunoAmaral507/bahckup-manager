@@ -41,25 +41,8 @@ pub async fn apply_ftp_retention(
     global_settings: &GlobalSettings,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder_name: &str,
+    fulls: &[String],
 ) {
-    let mode = if job.use_global_limit {
-        global_settings.retention_mode
-    } else {
-        job.retention_mode
-    };
-
-    let limit = if job.use_global_limit {
-        global_settings.retention_limit
-    } else {
-        job.retention_limit
-    };
-    
-    let gfs = if job.use_global_limit {
-        &global_settings.gfs_config
-    } else {
-        &job.gfs_config
-    };
-
     let _ = tx.send("Iniciando retenção FTP...".to_string());
     
     let (mut ftp_stream, initial_dir) = match crate::backup::cloud::ftp::connect(cloud, global_settings.debug_log).await {
@@ -105,38 +88,10 @@ pub async fn apply_ftp_retention(
         }
     }
     
-    if backups.is_empty() { return; }
-
-    match mode {
-        crate::models::RetentionMode::Simple => {
-            let mut sorted = backups.clone();
-            sorted.sort_by_key(|a| a.1); // Antigo -> Novo
-            let excedente = if sorted.len() > limit as usize { sorted.len() - limit as usize } else { 0 };
-            
-            if excedente > 0 {
-                let _ = tx.send(format!("Aplicando retenção simples FTP (limite {}). Total: {}", limit, sorted.len()));
-                let to_delete: Vec<_> = sorted.into_iter().take(excedente).map(|(name, _)| name).collect();
-                for name in to_delete {
-                    let _ = tx.send(format!("Removendo backup FTP antigo: {}", name));
-                    // Arquivo ou pasta: `ftp_remove_recursive` trata os dois. A regra
-                    // antiga ("termina em .zip" = arquivo) deixava o manifesto do
-                    // deduplicado para trás.
-                    ftp_remove_recursive(&mut ftp_stream, name.clone()).await;
-                }
-            }
-        },
-        crate::models::RetentionMode::GFS => {
-            let _ = tx.send(format!("Aplicando retenção GFS FTP. Total: {}", backups.len()));
-
-            // M: algoritmo centralizado (era copiado 3x: aqui, retenção local e nuvem).
-            let to_keep = super::compute_gfs_keep_set(&backups, gfs, &global_settings.timezone);
-
-            for (name, _) in backups {
-                if !to_keep.contains(&name) {
-                    let _ = tx.send(format!("Removendo backup FTP antigo (GFS): {}", name));
-                    ftp_remove_recursive(&mut ftp_stream, name.clone()).await;
-                }
-            }
-        }
+    for name in super::to_delete(backups, job, global_settings, fulls) {
+        let _ = tx.send(format!("Removendo backup FTP antigo: {}", name));
+        // Arquivo ou pasta: `ftp_remove_recursive` trata os dois. A regra antiga ("termina em
+        // .zip" = arquivo) deixava o manifesto do deduplicado para trás.
+        ftp_remove_recursive(&mut ftp_stream, name).await;
     }
 }

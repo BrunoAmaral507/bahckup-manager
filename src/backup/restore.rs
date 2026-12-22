@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 
@@ -113,6 +114,55 @@ pub fn discover_snapshots(base_dest: &Path, job_name: &str) -> Vec<RestoreSnapsh
     // Ordenar por nome (que inclui timestamp) em ordem decrescente = mais recente primeiro
     snapshots.sort_by(|a, b| b.display_name.cmp(&a.display_name));
     snapshots
+}
+
+/// The backups that restoring `snapshots[selected]` of an Incremental job needs, newest first:
+/// that one and all others back to its complete copy (`fulls`), or every older one when that copy
+/// is not known. `snapshots` comes from `discover_snapshots`, newest first.
+pub fn restore_set(snapshots: &[RestoreSnapshot], selected: usize, fulls: &[String]) -> Vec<RestoreSnapshot> {
+    let mut set = Vec::new();
+    for snapshot in snapshots.iter().skip(selected) {
+        // A Blocks backup, from before the job changed mode, is complete and restored by itself.
+        if snapshot.kind == SnapshotKind::DeduplicatedBlock && !set.is_empty() {
+            break;
+        }
+        set.push(snapshot.clone());
+        if snapshot.kind == SnapshotKind::DeduplicatedBlock || fulls.contains(&snapshot.display_name) {
+            break;
+        }
+    }
+    set
+}
+
+/// What the newer backups of a set already put in place, so that the older ones skip it.
+#[derive(Default)]
+pub struct Restored {
+    files: HashSet<PathBuf>,
+    dirs: HashSet<PathBuf>,
+}
+
+impl Restored {
+    fn key(path: &Path) -> PathBuf {
+        // On Windows a file renamed from `A.txt` to `a.txt` is still the same file.
+        if cfg!(windows) { PathBuf::from(path.to_string_lossy().to_lowercase()) } else { path.to_path_buf() }
+    }
+
+    /// Whether `path` or a folder above it is a file in a newer backup.
+    pub fn blocked(&self, path: &Path) -> bool {
+        Self::key(path).ancestors().any(|p| self.files.contains(p))
+    }
+
+    /// Whether the file `path` should be written. From here on it belongs to this backup, even
+    /// if writing it fails: an older version must not take its place.
+    pub fn claim(&mut self, path: &Path) -> bool {
+        let key = Self::key(path);
+        if self.dirs.contains(&key) || self.blocked(path) {
+            return false;
+        }
+        self.dirs.extend(key.ancestors().skip(1).map(Path::to_path_buf));
+        self.files.insert(key);
+        true
+    }
 }
 
 /// Restaura um backup deduplicado em blocos.
@@ -329,6 +379,7 @@ fn resolve_cloud_profile(profile_id: Option<&str>) -> Result<crate::models::Clou
 pub fn restore_zip(
     zip_path: &Path,
     restore_dest: &Path,
+    restored: &mut Restored,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), String> {
     let _ = tx.send(format!("Extraindo zip: {:?}", zip_path));
@@ -358,8 +409,10 @@ pub fn restore_zip(
         };
 
         if entry.is_dir() {
-            let _ = fs::create_dir_all(&dest_path);
-        } else {
+            if !restored.blocked(&dest_path) {
+                let _ = fs::create_dir_all(&dest_path);
+            }
+        } else if restored.claim(&dest_path) {
             if let Some(parent) = dest_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
@@ -385,6 +438,7 @@ pub fn restore_zip(
 pub fn restore_folder(
     backup_folder: &Path,
     restore_dest: &Path,
+    restored: &mut Restored,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), String> {
     let _ = tx.send(format!("Copiando pasta: {:?}", backup_folder));
@@ -394,7 +448,7 @@ pub fn restore_folder(
 
     // O conteúdo do snapshot vai direto para restore_dest, como no Zip e no deduplicado —
     // antes era criada uma subpasta "<Job>_<timestamp>" dentro do destino.
-    let (_, _, errors) = copy_tree(backup_folder, backup_folder, restore_dest, tx);
+    let (_, _, errors) = copy_tree(backup_folder, backup_folder, restore_dest, restored, tx);
     if errors > 0 {
         return Err(format!("{} item(ns) não puderam ser restaurados", errors));
     }
@@ -405,13 +459,25 @@ pub fn restore_folder(
 
 /// Copies `src` and everything under it to `dest`, keeping the path relative to `root`.
 /// Returns (bytes, files, errors); one bad file does not stop the others.
-fn copy_tree(src: &Path, root: &Path, dest: &Path, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> (u64, usize, usize) {
+fn copy_tree(
+    src: &Path,
+    root: &Path,
+    dest: &Path,
+    restored: &mut Restored,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> (u64, usize, usize) {
     let (mut total, mut count, mut errors) = (0, 0, 0);
     for entry in walkdir::WalkDir::new(src) {
         let copied = entry.map_err(|e| e.to_string()).and_then(|entry| {
             let target = dest.join(entry.path().strip_prefix(root).unwrap_or(entry.path()));
             if entry.path().is_dir() {
+                if restored.blocked(&target) {
+                    return Ok(None);
+                }
                 return fs::create_dir_all(&target).map(|_| None).map_err(|e| format!("Erro ao criar pasta {:?}: {}", target, e));
+            }
+            if !restored.claim(&target) {
+                return Ok(None);
             }
             copy_replacing(entry.path(), &target).map(Some)
         });
@@ -430,13 +496,29 @@ fn copy_tree(src: &Path, root: &Path, dest: &Path, tx: &tokio::sync::mpsc::Unbou
     (total, count, errors)
 }
 
-/// Função principal de restauração que despacha para o motor correto
-/// baseado no tipo do snapshot.
-pub fn execute_restore(
+/// Restores one backup, or a set from `restore_set`, newest first: each file comes from the
+/// newest backup that has it, so stopping midway never leaves an old version over a current file.
+pub fn execute_restore_set(
+    set: &[RestoreSnapshot],
+    restore_dest: &Path,
+    encryption_key: Option<&[u8; 32]>,
+    is_compressed: bool,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<(), String> {
+    let mut restored = Restored::default();
+    for snapshot in set {
+        restore_one(snapshot, restore_dest, encryption_key, is_compressed, &mut restored, tx)
+            .map_err(|e| format!("{}: {}", snapshot.display_name, e))?;
+    }
+    Ok(())
+}
+
+fn restore_one(
     snapshot: &RestoreSnapshot,
     restore_dest: &Path,
     encryption_key: Option<&[u8; 32]>,
     is_compressed: bool,
+    restored: &mut Restored,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), String> {
     let _ = tx.send(format!(
@@ -461,10 +543,10 @@ pub fn execute_restore(
             )
         }
         SnapshotKind::Zip => {
-            restore_zip(&snapshot.path, restore_dest, tx)
+            restore_zip(&snapshot.path, restore_dest, restored, tx)
         }
         SnapshotKind::Folder => {
-            restore_folder(&snapshot.path, restore_dest, tx)
+            restore_folder(&snapshot.path, restore_dest, restored, tx)
         }
         SnapshotKind::Cloud => {
             let meta_content = fs::read_to_string(&snapshot.path)
@@ -474,58 +556,36 @@ pub fn execute_restore(
             
             let cloud_settings = resolve_cloud_profile(meta.cloud_profile_id.as_deref())?;
 
-            let is_zip = meta.backup_format == "Zip";
-            let tx_clone = tx.clone();
-            
-            if is_zip {
+            // Another thread because this one may already be inside an async runtime.
+            let download = |dest: &Path, is_zip: bool, restored: &mut Restored| {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        let rt = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())?;
+                        rt.block_on(crate::backup::cloud::download::download_from_cloud(
+                            &cloud_settings,
+                            &meta.remote_file_name,
+                            dest,
+                            is_zip,
+                            restored,
+                            tx,
+                        ))
+                    }).join().map_err(|_| "Erro na thread de download".to_string())?
+                })
+            };
+
+            if meta.backup_format == "Zip" {
                 let temp_dir = crate::system::get_data_dir().join("temp");
                 let _ = fs::create_dir_all(&temp_dir);
                 let temp_zip_path = temp_dir.join(format!("{}.zip", snapshot.display_name));
-                
-                let temp_zip_path_clone = temp_zip_path.clone();
-                let cloud_settings_clone = cloud_settings.clone();
-                let remote_file_name_clone = meta.remote_file_name.clone();
-                
-                std::thread::spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    rt.block_on(async {
-                        crate::backup::cloud::download::download_from_cloud(
-                            &cloud_settings_clone,
-                            &remote_file_name_clone,
-                            &temp_zip_path_clone,
-                            true,
-                            &tx_clone,
-                        ).await
-                    })
-                }).join().map_err(|_| "Erro na thread de download".to_string())??;
-                
-                let restore_res = restore_zip(&temp_zip_path, restore_dest, tx);
+                download(&temp_zip_path, true, restored)?;
+                let restore_res = restore_zip(&temp_zip_path, restore_dest, restored, tx);
                 let _ = fs::remove_file(&temp_zip_path);
                 restore_res
             } else {
-                let cloud_settings_clone = cloud_settings.clone();
-                let remote_file_name_clone = meta.remote_file_name.clone();
-                let restore_dest_buf = restore_dest.to_path_buf();
-                
-                std::thread::spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| e.to_string())?;
-                    rt.block_on(async {
-                        crate::backup::cloud::download::download_from_cloud(
-                            &cloud_settings_clone,
-                            &remote_file_name_clone,
-                            &restore_dest_buf,
-                            false,
-                            &tx_clone,
-                        ).await
-                    })
-                }).join().map_err(|_| "Erro na thread de download".to_string())??;
-                Ok(())
+                download(restore_dest, false, restored)
             }
         }
     }
@@ -768,7 +828,7 @@ fn restore_selected_from_folder(
     let mut errors = 0;
 
     for rel_path in selected {
-        let (bytes, files, failed) = copy_tree(&backup_folder.join(rel_path), backup_folder, dest, tx);
+        let (bytes, files, failed) = copy_tree(&backup_folder.join(rel_path), backup_folder, dest, &mut Restored::default(), tx);
         total += bytes;
         count += files;
         errors += failed;
@@ -881,6 +941,33 @@ mod tests {
             let _ = write!(&mut hash, "{:02x}", b);
         }
         hash
+    }
+
+    /// The older backup of a set must not undo what the newer one restored, also when a file
+    /// became a folder, a folder became a file, or only the case of the name changed.
+    #[test]
+    fn an_older_backup_of_a_set_does_not_undo_the_newer_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let (new, old, dest) = (temp.path().join("new"), temp.path().join("old"), temp.path().join("dest"));
+        for (root, files) in [
+            (&new, vec!["x/inside.txt", "y", "Name.txt"]),
+            (&old, vec!["x", "y/inside.txt", "y/deep/z.txt", "name.txt", "only_old.txt"]),
+        ] {
+            for file in files {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, root.file_name().unwrap().to_string_lossy().as_bytes()).unwrap();
+            }
+        }
+        let (tx, _rx) = chan();
+        let mut restored = Restored::default();
+        restore_folder(&new, &dest, &mut restored, &tx).unwrap();
+        restore_folder(&old, &dest, &mut restored, &tx).unwrap();
+        let read = |name: &str| fs::read_to_string(dest.join(name)).unwrap();
+        assert_eq!(read("x/inside.txt"), "new");
+        assert_eq!(read("y"), "new");
+        assert_eq!(read("Name.txt"), "new");
+        assert_eq!(read("only_old.txt"), "old");
     }
 
     // --- discover_snapshots ---
@@ -1009,7 +1096,7 @@ mod tests {
 
         let dest = temp.path().join("restore_dest");
         let (tx, mut rx) = chan();
-        restore_zip(&zip_path, &dest, &tx).unwrap();
+        restore_zip(&zip_path, &dest, &mut Restored::default(), &tx).unwrap();
         drain(&mut rx);
 
         assert_eq!(fs::read(dest.join("root.txt")).unwrap(), b"raiz");
@@ -1035,7 +1122,7 @@ mod tests {
 
         let dest = temp.path().join("restore_dest");
         let (tx, mut rx) = chan();
-        let result = restore_zip(&zip_path, &dest, &tx);
+        let result = restore_zip(&zip_path, &dest, &mut Restored::default(), &tx);
         drain(&mut rx);
 
         assert!(result.is_ok());
@@ -1083,7 +1170,7 @@ mod tests {
 
         let dest = temp.path().join("restore_dest");
         let (tx, mut rx) = chan();
-        restore_folder(&src, &dest, &tx).unwrap();
+        restore_folder(&src, &dest, &mut Restored::default(), &tx).unwrap();
         drain(&mut rx);
 
         assert!(dest.join("a.txt").exists(), "conteúdo do snapshot vai direto para o destino");
@@ -1106,7 +1193,7 @@ mod tests {
         let snapshot = RestoreSnapshot { display_name: "Job_20260101_120000".to_string(), kind: SnapshotKind::Zip, path: zip_path };
         let dest = temp.path().join("dest");
         let (tx, mut rx) = chan();
-        let result = execute_restore(&snapshot, &dest, None, false, &tx);
+        let result = execute_restore_set(&[snapshot], &dest, None, false, &tx);
         drain(&mut rx);
 
         assert!(result.is_ok());

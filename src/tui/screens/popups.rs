@@ -353,6 +353,11 @@ pub fn ui_dry_run_popup(f: &mut Frame, report: &crate::backup::DryRunReport, loc
     let mb = report.total_bytes_to_copy as f64 / 1_048_576.0;
     let unit = locale.dry_run_files_unit;
 
+    let next_full = match report.next_full_in {
+        Some(0) => format!("  {}", locale.dry_run_full_now),
+        Some(n) => format!("  {} {}", locale.dry_run_full_in, n),
+        None => String::new(),
+    };
     let text = vec![
         Line::from(""),
         Line::from(vec![Span::styled(format!("  {}", locale.dry_run_heading), Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD))]),
@@ -364,6 +369,7 @@ pub fn ui_dry_run_popup(f: &mut Frame, report: &crate::backup::DryRunReport, loc
         Line::from(vec![Span::raw(format!("  {} {:.2} MB", locale.dry_run_total_to_copy, mb))]),
         Line::from(""),
         Line::from(vec![Span::raw(format!("  {} {:.1} {}", locale.dry_run_estimated_time, report.estimated_duration_secs, locale.dry_run_seconds_unit))]),
+        Line::from(next_full),
         Line::from(""),
         Line::from(vec![
             Span::styled(format!("          {}", locale.dry_run_footer), Style::default().fg(COLOR_MUTED)),

@@ -3,101 +3,27 @@ use std::path::{Path, PathBuf};
 use crate::models::JobConfig;
 use super::parse_date_from_name;
 
-pub fn apply_simple_retention(job: &JobConfig, base_dest: &str, global_settings: &crate::models::GlobalSettings, tx: &tokio::sync::mpsc::UnboundedSender<String>, cloud_folder: &str) {
-    let limit = if job.use_global_limit {
-        global_settings.retention_limit
-    } else {
-        job.retention_limit
-    };
-    
-    let mut backups = Vec::new();
-    
-    // Ler da raiz
-    if let Ok(entries) = fs::read_dir(base_dest) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!("{}_", job.name)) && name != "blocks" {
-                if let Some(dt) = parse_date_from_name(&name, &job.name, &global_settings.timezone, "") {
-                    backups.push((entry.path(), dt));
-                }
-            }
-        }
-    }
-    
-    // Ler da subpasta
+pub fn apply_local_retention(
+    job: &JobConfig,
+    base_dest: &str,
+    global_settings: &crate::models::GlobalSettings,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    cloud_folder: &str,
+    fulls: &[String],
+) {
+    let mut dirs = vec![PathBuf::from(base_dest)];
     if !cloud_folder.is_empty() {
-        let sub_path = Path::new(base_dest).join(cloud_folder);
-        if let Ok(entries) = fs::read_dir(sub_path) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(&format!("{}_", job.name)) {
-                    if let Some(dt) = parse_date_from_name(&name, &job.name, &global_settings.timezone, "") {
-                        backups.push((entry.path(), dt));
-                    }
-                }
-            }
-        }
+        dirs.push(Path::new(base_dest).join(cloud_folder));
     }
-    
-    if backups.len() as u32 > limit {
-        let _ = tx.send(format!("Aplicando retenção simples (limite {}). Total: {}", limit, backups.len()));
-        backups.sort_by_key(|k| k.1); // Antigo -> Novo
-        let excedente = backups.len() - limit as usize;
-        for (path, _) in backups.iter().take(excedente) {
-            delete_backup(path, tx);
-        }
-    }
-}
-
-pub fn apply_gfs_retention(job: &JobConfig, base_dest: &str, global_settings: &crate::models::GlobalSettings, tx: &tokio::sync::mpsc::UnboundedSender<String>, cloud_folder: &str) {
-    let gfs = if job.use_global_limit {
-        &global_settings.gfs_config
-    } else {
-        &job.gfs_config
-    };
-
     let mut backups = Vec::new();
-    
-    // Ler da raiz
-    if let Ok(entries) = fs::read_dir(base_dest) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with(&format!("{}_", job.name)) && name != "blocks" {
-                if let Some(dt) = parse_date_from_name(&name, &job.name, &global_settings.timezone, "") {
-                    backups.push((entry.path(), dt));
-                }
-            }
+    for entry in dirs.iter().filter_map(|dir| fs::read_dir(dir).ok()).flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if let Some(date) = parse_date_from_name(&name, &job.name, &global_settings.timezone, "") {
+            backups.push((entry.path(), date));
         }
     }
-    
-    // Ler da subpasta
-    if !cloud_folder.is_empty() {
-        let sub_path = Path::new(base_dest).join(cloud_folder);
-        if let Ok(entries) = fs::read_dir(sub_path) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with(&format!("{}_", job.name)) {
-                    if let Some(dt) = parse_date_from_name(&name, &job.name, &global_settings.timezone, "") {
-                        backups.push((entry.path(), dt));
-                    }
-                }
-            }
-        }
-    }
-
-    if backups.is_empty() { return; }
-
-    let _ = tx.send(format!("Aplicando retenção GFS (D:{}/W:{}/M:{}). Total backups: {}", gfs.keep_daily, gfs.keep_weekly, gfs.keep_monthly, backups.len()));
-
-    // M: algoritmo centralizado em retention/mod.rs (era copiado 3x: aqui, na nuvem via
-    // opendal/SFTP e no FTP nativo).
-    let to_keep = super::compute_gfs_keep_set(&backups, gfs, &global_settings.timezone);
-
-    // Deletar os que não estão no set to_keep
-    for (path, _) in backups {
-        if !to_keep.contains(&path) {
-            delete_backup(&path, tx);
-        }
+    for path in super::to_delete(backups, job, global_settings, fulls) {
+        delete_backup(&path, tx);
     }
 }
 
@@ -196,7 +122,7 @@ mod tests {
         let d2 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 2, 12, 0, 0);
         let d3 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 3, 12, 0, 0);
 
-        apply_simple_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(!d1.exists(), "backup mais antigo deveria ter sido removido");
@@ -214,7 +140,7 @@ mod tests {
         let d1 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 1, 12, 0, 0);
         let d2 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 2, 12, 0, 0);
 
-        apply_simple_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(d1.exists());
@@ -232,7 +158,7 @@ mod tests {
         let mine_new = make_backup_dir(temp.path(), "TestJob", 2026, 1, 2, 12, 0, 0);
         let other = make_backup_dir(temp.path(), "OutroJob", 2026, 1, 1, 12, 0, 0);
 
-        apply_simple_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(!mine_old.exists());
@@ -253,7 +179,7 @@ mod tests {
         let blocks_dir = temp.path().join("blocks");
         fs::create_dir_all(&blocks_dir).unwrap();
 
-        apply_simple_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(blocks_dir.exists(), "a pasta 'blocks' nao deve ser confundida com um backup e apagada");
@@ -266,6 +192,7 @@ mod tests {
         job.retention_mode = RetentionMode::GFS;
         job.gfs_config = GFSConfig { keep_daily: 2, keep_weekly: 0, keep_monthly: 0 };
         let mut gs = make_global_settings(0);
+        gs.retention_mode = RetentionMode::GFS;
         gs.gfs_config = job.gfs_config.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
@@ -276,7 +203,7 @@ mod tests {
         let day2 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 2, 12, 0, 0);
         let day1 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 1, 12, 0, 0);
 
-        apply_gfs_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(day3_evening.exists(), "backup mais novo do dia 3 deve ser mantido (slot diario)");
@@ -292,12 +219,13 @@ mod tests {
         job.retention_mode = RetentionMode::GFS;
         job.gfs_config = GFSConfig { keep_daily: 0, keep_weekly: 0, keep_monthly: 0 };
         let mut gs = make_global_settings(0);
+        gs.retention_mode = RetentionMode::GFS;
         gs.gfs_config = job.gfs_config.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
         let d1 = make_backup_dir(temp.path(), "TestJob", 2026, 1, 1, 12, 0, 0);
 
-        apply_gfs_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(!d1.exists());
@@ -311,6 +239,7 @@ mod tests {
         // Sem cota diária/semanal, só mensal: deve sobrar 1 backup por mês.
         job.gfs_config = GFSConfig { keep_daily: 0, keep_weekly: 0, keep_monthly: 1 };
         let mut gs = make_global_settings(0);
+        gs.retention_mode = RetentionMode::GFS;
         gs.gfs_config = job.gfs_config.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
@@ -318,7 +247,7 @@ mod tests {
         let older_in_month = make_backup_dir(temp.path(), "TestJob", 2026, 1, 10, 12, 0, 0);
         let previous_month = make_backup_dir(temp.path(), "TestJob", 2025, 12, 15, 12, 0, 0);
 
-        apply_gfs_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "", &[]);
         drain(&mut rx);
 
         assert!(newest_in_month.exists(), "backup mais novo do mes deve ocupar o slot mensal");
@@ -338,7 +267,7 @@ mod tests {
         let old = make_backup_dir(&sub, "TestJob", 2026, 1, 1, 12, 0, 0);
         let new = make_backup_dir(&sub, "TestJob", 2026, 1, 2, 12, 0, 0);
 
-        apply_simple_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "BahckupManager");
+        apply_local_retention(&job, temp.path().to_str().unwrap(), &gs, &tx, "BahckupManager", &[]);
         drain(&mut rx);
 
         assert!(!old.exists());

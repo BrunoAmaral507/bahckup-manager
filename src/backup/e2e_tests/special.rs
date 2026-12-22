@@ -449,11 +449,11 @@ async fn cloud_suite(profile_name: &str) {
             let remote_name = if is_zip { format!("{}.zip", name) } else { name };
             let local = if is_zip { w.path().join(format!("baixado-{}.zip", i)) } else { w.path().join(format!("baixado-{}", i)) };
             let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-            match crate::backup::cloud::download::download_from_cloud(&profile.settings, &caminho_remoto(&profile.settings, &sub, &remote_name), &local, is_zip, &tx).await {
+            match crate::backup::cloud::download::download_from_cloud(&profile.settings, &caminho_remoto(&profile.settings, &sub, &remote_name), &local, is_zip, &mut crate::backup::restore::Restored::default(), &tx).await {
                 Ok(()) => {
                     let tree = if is_zip {
                         let out = w.path().join(format!("baixado-ext-{}", i));
-                        crate::backup::restore::restore_zip(&local, &out, &tx).map(|_| tree_hashes(&out))
+                        crate::backup::restore::restore_zip(&local, &out, &mut crate::backup::restore::Restored::default(), &tx).map(|_| tree_hashes(&out))
                     } else {
                         Ok(tree_hashes(&local))
                     };
@@ -566,6 +566,40 @@ async fn cloud_suite(profile_name: &str) {
     let line = format!("Retenção na nuvem (limite 1, 2 execuções): zips remotos={}", zips);
     eprintln!("[{}] {}", profile_name, line);
     report.push((line, zips == 1));
+
+    // Incremental with limit 2 is copy, change, copy, change: after four backups the first two
+    // can go, here and in the cloud, and the set of the last one rebuilds the source.
+    for format in [BackupFormat::Folder, BackupFormat::Zip] {
+        let sub = format!("{}/inc-{:?}", folder, format);
+        let dest = w.path().join(format!("destino-inc-{:?}", format));
+        let gs = global_settings(&dest);
+        let mut j = job("NuvemInc", &src, &dest, BackupMode::IncrementalFile, format.clone());
+        j.cloud_option = JobCloudOption::Profile(profile.id.clone());
+        j.cloud_folder_name = sub.clone();
+        j.upload_mode = UploadMode::DirectToCloud;
+        j.retention_limit = 2;
+        let _c = CatalogGuard(j.job_id.clone());
+        for i in 1..=4 {
+            write(&src.join("a.txt"), format!("incremental {}", i).as_bytes());
+            run(&j, &gs).await;
+            next_second().await;
+        }
+        let snaps = snapshots(&dest, &j);
+        let in_cloud: std::collections::HashSet<String> = remoto.list(&sub).await.iter()
+            .filter_map(|p| p.split('/').find(|part| part.starts_with("NuvemInc_")))
+            .map(|name| name.trim_end_matches(".zip").to_string())
+            .collect();
+        let names: std::collections::HashSet<String> = snaps.iter().map(|s| s.display_name.clone()).collect();
+        let fulls: Vec<String> = snaps.last().map(|s| s.display_name.clone()).into_iter().collect();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = w.path().join(format!("r-inc-{:?}", format));
+        let restored = crate::backup::execute_restore_set(&crate::backup::restore_set(&snaps, 0, &fulls), &out, None, false, &tx);
+        let same = tree_hashes(&out) == tree_hashes(&src);
+        let line = format!("Incremental {:?} / Direto (limite 2, 4 execuções): locais={} na nuvem={} restauração={:?} igual={}", format, names.len(), in_cloud.len(), restored, same);
+        eprintln!("[{}] {}", profile_name, line);
+        report.push((line, names.len() == 2 && in_cloud == names && restored.is_ok() && same));
+    }
+    write(&src.join("a.txt"), b"conteudo original de a\n");
 
     // Retenção no deduplicado direto: limite 1, troca o conteúdo de grande.bin entre as
     // execuções → o manifesto antigo sai da nuvem e os blocos só dele são apagados lá pelo

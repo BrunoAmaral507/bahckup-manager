@@ -37,7 +37,7 @@ Each job has a source, a destination, a schedule and a mode:
 | **Blocks** (deduplicated) | Unique blocks; files repeated within or across backups take up space only once | **Yes**, if a password is set |
 | Full | Everything, as a zip or folder, on every run | No |
 | Smart full | Everything, but only when something changed | No |
-| Incremental | Only new or changed files | No |
+| Incremental | Only new or changed files, with a complete copy from time to time | No |
 
 **About the encryption password:**
 
@@ -51,7 +51,7 @@ Each job has a source, a destination, a schedule and a mode:
 - **Direct upload to the cloud**, or with a local copy first.
 - **Files in use** copied through Shadow Copy (VSS), Windows only.
 - ZSTD **compression** in Blocks mode and AES-256-GCM **encryption** with Argon2id.
-- **Retention** by count or GFS (daily, weekly and monthly), on disk and in the cloud. Incremental mode keeps everything.
+- **Retention** by count or GFS (daily, weekly and monthly), on disk and in the cloud. In Incremental mode the complete copy repeats once in as many backups as retention keeps, and older ones only go when no kept backup needs them.
 - **Scheduling** by interval or cron expression (`0 3 * * *`).
 - Full or selective **restore**, dry run and integrity check.
 - **Notifications** through Telegram and JSON webhook.

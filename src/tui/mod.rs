@@ -629,6 +629,7 @@ mod testes {
                     deleted_files: vec!["c.txt".to_string()],
                     total_bytes_to_copy: 30,
                     estimated_duration_secs: 1.5,
+                    next_full_in: Some(2),
                 });
                 desenhar(&mut app, largura, altura);
             }
@@ -718,6 +719,7 @@ mod testes {
             deleted_files: vec![],
             total_bytes_to_copy: 0,
             estimated_duration_secs: 0.0,
+            next_full_in: None,
         }
     }
 

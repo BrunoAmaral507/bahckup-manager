@@ -20,7 +20,7 @@ mod e2e_tests;
 #[allow(unused_imports)]
 pub use dryrun::{run_dry_run, DryRunReport};
 #[allow(unused_imports)]
-pub use restore::{execute_restore, discover_snapshots, list_snapshot_entries, restore_selected_files, RestoreSnapshot, SnapshotKind};
+pub use restore::{execute_restore_set, restore_set, discover_snapshots, list_snapshot_entries, restore_selected_files, RestoreSnapshot, SnapshotKind};
 pub use utils::{scan_directory, calculate_total_storage, build_exclude_set, FileCatalog};
 #[allow(unused_imports)]
 pub use vss::create_shadow_copy;
@@ -205,6 +205,9 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         }
         String::new()
     };
+    // The complete copies made so far, and whether this backup is the next one.
+    let mut fulls = std::mem::take(&mut old_catalog.fulls);
+    let is_full_copy = is_incremental && old_catalog.full_due(retention::full_copy_every(job, global_settings));
     let has_changes = current_catalog != old_catalog.files || variante != old_catalog.variante;
 
     if (is_incremental || is_deduplicated || is_smart_full) && !is_first_backup && !has_changes {
@@ -225,7 +228,7 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         let cloud_settings = resolve_cloud_settings(job, global_settings, &app_config.cloud_profiles);
         if let Some(cloud) = cloud_settings {
             let _ = tx.send("Executando retenção na nuvem (backup pulado, mas limpeza necessária)...".to_string());
-            crate::backup::retention::apply_cloud_retention(job, &cloud, global_settings, tx, cloud_folder).await;
+            crate::backup::retention::apply_cloud_retention(job, &cloud, global_settings, tx, cloud_folder, &fulls).await;
         }
         
         return Ok(BackupOutcome { status: "SKIPPED", size_bytes: 0, duration_ms, partial_failures: 0 });
@@ -237,11 +240,15 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
                 Some(old_state) => old_state != state,
                 None => true,
             };
-            if is_new_or_modified {
+            if is_new_or_modified || is_full_copy {
                 files_to_copy.push(path.clone());
             }
         }
-        let _ = tx.send(format!("Backup Incremental: {} arquivos alterados/novos.", files_to_copy.len()));
+        let _ = tx.send(if is_full_copy {
+            format!("Backup Incremental: {} arquivos, cópia completa.", files_to_copy.len())
+        } else {
+            format!("Backup Incremental: {} arquivos alterados/novos.", files_to_copy.len())
+        });
     } else {
         files_to_copy.extend(current_catalog.keys().cloned());
     }
@@ -452,14 +459,22 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         }
     }
 
+    if is_full_copy {
+        if partial_failures == 0 {
+            fulls.push(backup_name.clone());
+        } else {
+            // The only good copy of what failed may be in an older backup.
+            let _ = tx.send("Cópia completa com falhas: os backups anteriores a ela continuam guardados.".to_string());
+        }
+    }
     let _ = tx.send("Aplicando retenção...".to_string());
-    crate::backup::retention::apply_retention(job, base_dest, global_settings, tx, cloud_folder);
+    crate::backup::retention::apply_retention(job, base_dest, global_settings, tx, cloud_folder, &fulls);
 
     if should_upload && opaque_failures > 0 {
         let _ = tx.send("Retenção na nuvem adiada: este envio ficou incompleto.".to_string());
     } else if should_upload {
         if let Some(ref cloud) = custom_cloud {
-            crate::backup::retention::apply_cloud_retention(job, cloud, global_settings, tx, cloud_folder).await;
+            crate::backup::retention::apply_cloud_retention(job, cloud, global_settings, tx, cloud_folder, &fulls).await;
         }
     }
     
@@ -488,7 +503,12 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
             for failed in &failed_source_paths {
                 current_catalog.remove(failed);
             }
-            let catalog_to_save = FileCatalog { files: current_catalog, variante, target };
+            let since_full = match (is_incremental, is_full_copy) {
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) => old_catalog.since_full + 1,
+            };
+            let catalog_to_save = FileCatalog { files: current_catalog, variante, target, fulls, since_full };
             if let Ok(catalog_json) = serde_json::to_string(&catalog_to_save) {
                 if let Err(e) = fs::write(&catalog_path, catalog_json) {
                     let _ = tx.send(format!("AVISO: Falha ao salvar catálogo: {}", e));

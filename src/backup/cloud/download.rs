@@ -3,6 +3,7 @@ use crate::models::{CloudSettings, CloudProvider};
 use russh_sftp::client::SftpSession;
 use tokio::io::AsyncWriteExt;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
+use crate::backup::restore::Restored;
 use crate::backup::utils::{finish_part, part_path};
 
 pub async fn download_from_cloud(
@@ -10,6 +11,7 @@ pub async fn download_from_cloud(
     remote_path: &str,
     local_dest: &Path,
     is_zip: bool,
+    restored: &mut Restored,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), String> {
     let _ = tx.send(format!("Baixando do remote: {} para {:?}", remote_path, local_dest));
@@ -25,12 +27,12 @@ pub async fn download_from_cloud(
                 let sftp = crate::backup::cloud::sftp::connect(cloud).await?;
                 
                 tokio::fs::create_dir_all(local_dest).await.map_err(|e| e.to_string())?;
-                download_folder_sftp(&sftp, remote_path.to_string(), local_dest).await
+                download_folder_sftp(&sftp, remote_path.to_string(), local_dest, restored).await
             }
             _ => {
                 let op = super::opendal::setup_opendal(cloud).await?;
                 tokio::fs::create_dir_all(local_dest).await.map_err(|e| e.to_string())?;
-                download_folder_opendal(&op, remote_path, local_dest).await
+                download_folder_opendal(&op, remote_path, local_dest, restored).await
             }
         }
     }
@@ -182,6 +184,7 @@ async fn download_folder_opendal(
     op: &opendal::Operator,
     remote_dir: &str,
     local_dest: &Path,
+    restored: &mut Restored,
 ) -> Result<(), String> {
     let mut dirs_to_process = vec![remote_dir.to_string()];
     let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -220,10 +223,13 @@ async fn download_folder_opendal(
                     Ok(p) => p,
                     Err(_) => continue,
                 };
+                if !restored.claim(&local_file_path) {
+                    continue;
+                }
                 if let Some(parent) = local_file_path.parent() {
                     tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
                 }
-                
+
                 copiar_para_disco(op, &path, &local_file_path).await?;
             }
         }
@@ -235,6 +241,7 @@ fn download_folder_sftp<'a>(
     sftp: &'a SftpSession,
     remote_dir: String,
     local_dest: &'a Path,
+    restored: &'a mut Restored,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         let entries = sftp.read_dir(&remote_dir).await.map_err(|e| format!("Erro ao listar SFTP: {}", e))?;
@@ -258,10 +265,16 @@ fn download_folder_sftp<'a>(
 
             if sftp.read_dir(&child_remote_path).await.is_ok() {
                 let child_local_dest = safe_local_path;
+                if restored.blocked(&child_local_dest) {
+                    continue;
+                }
                 tokio::fs::create_dir_all(&child_local_dest).await.map_err(|e| e.to_string())?;
-                download_folder_sftp(sftp, child_remote_path, &child_local_dest).await?;
+                download_folder_sftp(sftp, child_remote_path, &child_local_dest, restored).await?;
             } else {
                 let local_file_path = safe_local_path;
+                if !restored.claim(&local_file_path) {
+                    continue;
+                }
                 if let Some(parent) = local_file_path.parent() {
                     tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
                 }
@@ -311,7 +324,7 @@ mod tests {
 
         let r = tokio::time::timeout(
             Duration::from_secs(10),
-            super::download_folder_opendal(&op, "raiz", destino.path()),
+            super::download_folder_opendal(&op, "raiz", destino.path(), &mut super::Restored::default()),
         )
         .await;
 

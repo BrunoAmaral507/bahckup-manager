@@ -48,6 +48,10 @@ impl App {
             std::path::Path::new(base_dest),
             &job.name,
         );
+        self.restore.fulls = (job.backup_mode == crate::models::BackupMode::IncrementalFile).then(|| {
+            let target = crate::backup::job_target(job, &self.config.global_settings, &self.config.cloud_profiles);
+            crate::backup::FileCatalog::load(&job.job_id, &target).unwrap_or_default().fulls
+        });
         self.restore.selected_snapshot = 0;
         self.restore.field = 0;
         self.restore.dest = job.source_path.clone();
@@ -71,6 +75,15 @@ impl App {
         self.browser.entries.clear();
         self.browser.path.clear();
         self.browser.selected.clear();
+    }
+
+    /// The backups that restoring the selected one needs, newest first.
+    pub fn selected_restore_set(&self) -> Vec<crate::backup::RestoreSnapshot> {
+        let (snapshots, selected) = (&self.restore.snapshots, self.restore.selected_snapshot);
+        match &self.restore.fulls {
+            Some(fulls) => crate::backup::restore_set(snapshots, selected, fulls),
+            None => snapshots.get(selected).cloned().into_iter().collect(),
+        }
     }
 
     pub fn visible_restore_fields(&self) -> Vec<RestoreField> {

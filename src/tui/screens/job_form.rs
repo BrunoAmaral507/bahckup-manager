@@ -9,6 +9,21 @@ use ratatui::Frame;
 
 use crate::tui::app::{App, Screen, JobField};
 
+/// `retention::full_copy_every` for the values still being typed in the form.
+fn full_copy_every(app: &App) -> u32 {
+    let (data, global) = (&app.job.data, &app.config.global_settings);
+    if data.use_global_limit {
+        return crate::backup::retention::backups_kept(global.retention_mode, global.retention_limit, &global.gfs_config);
+    }
+    let number = |text: &str| text.trim().parse().unwrap_or(0);
+    let gfs = crate::models::GFSConfig {
+        keep_daily: number(&data.gfs_keep_daily),
+        keep_weekly: number(&data.gfs_keep_weekly),
+        keep_monthly: number(&data.gfs_keep_monthly),
+    };
+    crate::backup::retention::backups_kept(data.retention_mode, number(&data.retention_limit), &gfs)
+}
+
 /// Senha que o job do formulário usa de fato (mesma regra de `utils::job_encryption_key`).
 fn chave_em_uso(app: &App) -> String {
     let data = &app.job.data;
@@ -189,9 +204,13 @@ pub fn ui_job_form(f: &mut Frame, app: &App, title: &str, locale: &crate::i18n::
             JobField::DestinationPath => display_fields.push((locale.cat_general, locale.form_destination.to_string(), if app.job.data.use_global_dest { format!("{} - Global", app.config.global_settings.destination) } else { app.job.data.destination_path.clone() }, false)),
             
             JobField::Mode => display_fields.push((locale.cat_strategy, "Modo / Estratégia".to_string(), {
-                let modo = app.job.data.backup_mode.display(&app.config.global_settings.language);
+                let mut modo = app.job.data.backup_mode.display(&app.config.global_settings.language).to_string();
+                let every = full_copy_every(app);
+                if app.job.data.backup_mode == crate::models::BackupMode::IncrementalFile && every > 0 {
+                    modo = format!("{} ({})", modo, locale.full_copy_every.replace("{}", &every.to_string()));
+                }
                 let cifra = app.job.data.backup_mode == crate::models::BackupMode::DeduplicatedBlock;
-                if cifra || chave_em_uso(app).is_empty() { modo.to_string() } else { format!("{} {}", modo, locale.msg_mode_not_encrypted) }
+                if cifra || chave_em_uso(app).is_empty() { modo } else { format!("{} {}", modo, locale.msg_mode_not_encrypted) }
             }, true)),
             JobField::Format => {
                 if app.job.data.backup_mode == crate::models::BackupMode::DeduplicatedBlock {

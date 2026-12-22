@@ -171,6 +171,8 @@ pub struct SetPassphraseState {
 pub struct RestoreState {
     pub snapshots: Vec<RestoreSnapshot>,
     pub selected_snapshot: usize,
+    /// Complete copies of the job, when it is Incremental (`FileCatalog::fulls`).
+    pub fulls: Option<Vec<String>>,
     pub field: usize,
     pub dest: String,
     pub password: String,
