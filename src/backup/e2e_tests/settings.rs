@@ -315,15 +315,18 @@ async fn menu_job_form_create_edit_and_backup() {
     assert_eq!(serde_json::to_value(&same.gfs_config).unwrap(), serde_json::to_value(&saved.gfs_config).unwrap());
     assert_eq!((same.name.as_str(), same.retention_limit, same.encryption_key.as_str()), ("MenuJob", 4, "chave-do-form"));
 
-    // Editar com valor inválido: cai no padrão e avisa.
+    // Editar com valor inválido: não salva e diz qual campo. Corrigido, salva.
     app.job.data.retention_limit = "abc".to_string();
     app.job.data.name = "MenuJobEditado".to_string();
-    app.save_job_form(Some(idx));
+    assert!(!app.save_job_form(Some(idx)));
+    let toast = app.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert!(toast.contains("Retenção"), "deveria avisar do campo inválido, toast: {:?}", toast);
+    assert_eq!(reload().jobs[idx].name, "MenuJob");
+    app.job.data.retention_limit = "3".to_string();
+    assert!(app.save_job_form(Some(idx)));
     let edited = reload().jobs.into_iter().find(|j| j.job_id == saved.job_id).unwrap();
     assert_eq!(edited.name, "MenuJobEditado");
     assert_eq!(edited.retention_limit, 3);
-    let toast = app.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
-    assert!(toast.contains("Retenção"), "deveria avisar do campo inválido, toast: {:?}", toast);
     assert_eq!(reload().jobs.iter().filter(|j| j.job_id == saved.job_id).count(), 1, "editar não pode duplicar o job");
 
     // O que o menu gravou é o que o motor usa: backup com o job recarregado do disco.
@@ -333,6 +336,30 @@ async fn menu_job_form_create_edit_and_backup() {
     assert_eq!(r.ok().status, "SUCCESS");
     let restored = restore_latest(&dest, &job_from_disk, &w.path().join("r"), Some("chave-do-form"), true);
     assert_eq!(restored, without(tree_hashes(&src), &["lixo.tmp", "sub/x.tmp", "excluir"]));
+}
+
+/// Editing a paused job must not resume it, and editing a late one must not run it at once.
+#[test]
+#[ignore]
+fn editing_a_job_keeps_it_paused_and_never_schedules_it_in_the_past() {
+    let (_dir, _l, _s) = isolated!("editing_a_job_keeps_it_paused");
+    let _db = db_lock();
+    let w = workdir();
+    let dest = w.path().join("destino");
+    let mut app = new_app(&dest);
+    let mut j = job("Pausada", w.path(), &dest, BackupMode::Full, BackupFormat::Folder);
+    j.is_enabled = false;
+    j.last_backup_time = Some(chrono::Utc::now() - chrono::Duration::days(30));
+    app.config.jobs = vec![j];
+    app.config.save_merged().unwrap();
+    app.job.data = JobFormData::from_job(&app.config.jobs[0]);
+    app.job.data.exclude_rules = "*.tmp".into();
+    assert!(app.save_job_form(Some(0)));
+
+    let saved = reload().jobs.remove(0);
+    assert_eq!(saved.exclude_rules, "*.tmp");
+    assert!(!saved.is_enabled);
+    assert!(saved.next_backup_time.unwrap() > chrono::Utc::now());
 }
 
 /// Trocar o agendamento de um job existente tem de chegar ao disco. `save_merged`

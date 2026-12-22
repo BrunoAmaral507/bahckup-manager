@@ -509,11 +509,16 @@ pub fn parse_cron(expression: &str) -> Option<cron::Schedule> {
     cron::Schedule::from_str(&format!("0 {} {}", fields[..4].join(" "), weekdays.join(","))).ok()
 }
 
+/// Accepted intervals between backups, in seconds: 10 s to 10 years.
+pub const INTERVAL_RANGE: std::ops::RangeInclusive<u64> = 10..=3650 * 86400;
+
 impl JobConfig {
     pub fn update_next_time(&mut self, base_time: chrono::DateTime<chrono::Utc>, global_interval: u64, global_tz: &str) {
         self.next_backup_time = match self.schedule_mode {
             ScheduleMode::Interval => {
                 let interval = if self.use_global_interval { global_interval } else { self.interval_seconds };
+                // Older versions accepted 0, which ran every second, and values that overflow.
+                let interval = interval.clamp(*INTERVAL_RANGE.start(), *INTERVAL_RANGE.end());
                 Some(base_time + chrono::Duration::seconds(interval as i64))
             }
             ScheduleMode::Cron => {
@@ -678,7 +683,8 @@ impl AppConfig {
         self.write_merged(trigger_job_ids, &[])
     }
 
-    /// Grava **apenas** os horários de agendamento dos jobs, preservando todo o resto do
+    /// Grava **apenas** os horários de agendamento dos `jobs` recebidos (o último de cada id
+    /// vence), preservando todo o resto do
     /// que está em disco.
     ///
     /// É o que o daemon usa depois de disparar um backup. Antes ele chamava `save()`, que
@@ -696,7 +702,7 @@ impl AppConfig {
         let mut disk_config: AppConfig = serde_json::from_str(&file_content)?;
 
         for disk_job in &mut disk_config.jobs {
-            if let Some(mem_job) = jobs.iter().find(|j| j.job_id == disk_job.job_id) {
+            if let Some(mem_job) = jobs.iter().rev().find(|j| j.job_id == disk_job.job_id) {
                 disk_job.last_backup_time = mem_job.last_backup_time;
                 disk_job.next_backup_time = mem_job.next_backup_time;
                 disk_job.last_verify_time = mem_job.last_verify_time;
@@ -809,6 +815,18 @@ mod tests {
             cron_expression: String::new(),
             exclude_rules: String::new(),
             last_verify_time: None,
+        }
+    }
+
+    /// Values saved by older versions: 0 ran every second and a huge one crashed the program.
+    #[test]
+    fn an_impossible_interval_is_brought_into_range() {
+        let now = chrono::Utc::now();
+        for (interval, expected) in [(0, *INTERVAL_RANGE.start()), (u64::MAX, *INTERVAL_RANGE.end()), (3600, 3600)] {
+            let mut job = make_job();
+            job.interval_seconds = interval;
+            job.update_next_time(now, 60, "UTC");
+            assert_eq!((job.next_backup_time.unwrap() - now).num_seconds() as u64, expected);
         }
     }
 

@@ -739,6 +739,41 @@ async fn e2e_cloud_gdrive() {
     cloud_suite("GDrive Pessoal").await;
 }
 
+/// An upload that outlives the access token, which Google limits to one hour. Run it behind a
+/// slow connection (`HTTPS_PROXY`) with `BAHMAN_E2E_GDRIVE_MB` large enough to take that long.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn e2e_cloud_gdrive_longer_than_the_token() {
+    let Ok(mb) = std::env::var("BAHMAN_E2E_GDRIVE_MB") else { return };
+    let Some(profile) = cloud_profile("GDrive Pessoal") else { return };
+    let _db = db_lock();
+    let w = workdir();
+    let src = w.path().join("origem");
+    write(&src.join("a-grande.bin"), &pseudo_random(mb.parse::<usize>().unwrap() * 1024 * 1024, 11));
+    for i in 0..5 {
+        write(&src.join(format!("sub/z{}.txt", i)), format!("depois do grande {}", i).as_bytes());
+    }
+    let folder = format!("BahmanE2E-{}-longo", chrono::Utc::now().format("%Y%m%d%H%M%S"));
+    let dest = w.path().join("destino");
+    let mut j = job("DriveLongo", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    j.cloud_option = JobCloudOption::Profile(profile.id.clone());
+    j.cloud_folder_name = folder.clone();
+    j.upload_mode = UploadMode::DirectToCloud;
+    let started = std::time::Instant::now();
+    let r = run(&j, &global_settings(&dest)).await;
+    let took = started.elapsed();
+    let restored = snapshots(&dest, &j).first().map(|s| restore(s, &w.path().join("volta"), None, false));
+    let remote = Remoto::novo(&profile.settings).await;
+    remote.cleanup(&folder).await;
+    let left = remote.list(&folder).await.len();
+    eprintln!("[gdrive longo] {:?} em {} s, itens restantes: {}", r.outcome.as_ref().map(|o| o.status), took.as_secs(), left);
+
+    assert_eq!(r.outcome.unwrap().status, "SUCCESS");
+    let root = restored.expect("no snapshot").unwrap();
+    assert!(tree_hashes(&root) == tree_hashes(&src), "the restored files are different");
+    assert!(took.as_secs() > 3700, "too fast to prove anything: {} s", took.as_secs());
+}
+
 /// S3 simulado (moto) nesta máquina: cobre o provedor S3 sem conta nem credencial.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]

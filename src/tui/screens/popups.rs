@@ -129,13 +129,16 @@ pub fn ui_toast(f: &mut Frame, msg: &str) {
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let toast_len = (msg.chars().count() as u16 + 4).min(area.width);
+    let length = msg.chars().count() as u16;
+    let toast_len = (length + 4).min(area.width);
+    // A long message, such as the reason of an error, takes more lines instead of being cut.
+    let lines = (length / toast_len.saturating_sub(8).max(1) + 1).min(area.height - 3);
     let x = area.width.saturating_sub(toast_len + 2);
     let toast_area = Rect {
         x,
-        y: area.height.saturating_sub(4),
+        y: area.height.saturating_sub(lines + 3),
         width: toast_len.min(area.width - x),
-        height: 3,
+        height: lines + 2,
     };
     
     let block = Block::default()
@@ -144,10 +147,25 @@ pub fn ui_toast(f: &mut Frame, msg: &str) {
     
     let p = Paragraph::new(msg.to_string())
         .block(block)
+        .wrap(ratatui::widgets::Wrap { trim: true })
         .alignment(Alignment::Center);
 
     f.render_widget(Clear, toast_area);
     f.render_widget(p, toast_area);
+}
+
+/// Something that failed while the user may have been away: stays until a key closes it.
+pub fn ui_failure(f: &mut Frame, msg: &str, locale: &crate::i18n::Locale) {
+    let block = Block::default()
+        .title(format!(" {} ", locale.msg_error))
+        .title_bottom(format!(" [{}/{}] {} ", locale.key_enter, locale.key_esc, locale.shortcut_close))
+        .borders(Borders::ALL)
+        .style(Style::default().bg(COLOR_DANGER).fg(COLOR_TEXT));
+    let area = f.size();
+    let (width, height) = (area.width.min(76), area.height.min(16));
+    let popup = Rect { x: (area.width - width) / 2, y: (area.height - height) / 2, width, height };
+    f.render_widget(Clear, popup);
+    f.render_widget(Paragraph::new(msg).block(block).wrap(ratatui::widgets::Wrap { trim: true }), popup);
 }
 
 pub fn handle_confirm_delete_keys(app: &mut crate::tui::app::App, key: crossterm::event::KeyCode, mode: crate::tui::app::DeleteMode, step: u8) {
@@ -160,7 +178,8 @@ pub fn handle_confirm_delete_keys(app: &mut crate::tui::app::App, key: crossterm
                 crate::tui::app::DeleteMode::Single(real_idx) => {
                     if real_idx < app.config.jobs.len() {
                         app.config.jobs.remove(real_idx);
-                        let _ = app.config.save_merged();
+                        let result = app.config.save_merged();
+                        app.saved(result);
                         app.sync_selected_jobs();
                         let new_filtered = app.filtered_indices();
                         if new_filtered.is_empty() {
@@ -184,7 +203,8 @@ pub fn handle_confirm_delete_keys(app: &mut crate::tui::app::App, key: crossterm
                                 app.config.jobs.remove(idx);
                             }
                         }
-                        let _ = app.config.save_merged();
+                        let result = app.config.save_merged();
+                        app.saved(result);
                         app.sync_selected_jobs();
                         app.selected_jobs.iter_mut().for_each(|s| *s = false);
                         app.table_state.select(Some(0));
@@ -197,23 +217,33 @@ pub fn handle_confirm_delete_keys(app: &mut crate::tui::app::App, key: crossterm
     }
 }
 
-pub fn ui_confirm_delete(f: &mut Frame, mode: &crate::tui::app::DeleteMode, step: u8, locale: &crate::i18n::Locale) {
-    let msg = match mode {
-        crate::tui::app::DeleteMode::Single(_) => format!("{}{}", locale.confirm_delete_single, locale.confirm_yes_no),
-        crate::tui::app::DeleteMode::Multiple(indices) => {
-            if step == 1 {
-                format!("{}{}{}{}", locale.confirm_delete_multiple_prefix, indices.len(), locale.confirm_delete_multiple_suffix, locale.confirm_yes_no)
-            } else {
-                format!("{}{}", locale.confirm_delete_final, locale.confirm_final_yes_no)
-            }
-        }
+pub fn ui_confirm_delete(f: &mut Frame, jobs: &[crate::models::JobConfig], mode: &crate::tui::app::DeleteMode, step: u8, locale: &crate::i18n::Locale) {
+    let (mut msg, indices) = match mode {
+        crate::tui::app::DeleteMode::Single(i) => (format!("{}{}", locale.confirm_delete_single, locale.confirm_yes_no), std::slice::from_ref(i)),
+        crate::tui::app::DeleteMode::Multiple(indices) if step == 1 => (
+            format!("{}{}{}{}", locale.confirm_delete_multiple_prefix, indices.len(), locale.confirm_delete_multiple_suffix, locale.confirm_yes_no),
+            &indices[..],
+        ),
+        crate::tui::app::DeleteMode::Multiple(indices) => (format!("{}{}", locale.confirm_delete_final, locale.confirm_final_yes_no), &indices[..]),
     };
-    
+    // Which jobs, not only how many. The question stays first: it must fit in a small window.
+    let room = (f.size().height as usize).saturating_sub(9).clamp(1, 15);
+    let names: Vec<&str> = indices.iter().filter_map(|&i| jobs.get(i)).map(|j| j.name.as_str()).collect();
+    msg.push('\n');
+    for name in names.iter().take(room) {
+        msg.push('\n');
+        msg.push_str(name);
+    }
+    if names.len() > room {
+        msg.push_str(&format!("\n(+{})", names.len() - room));
+    }
+
     let block = Block::default()
         .title(locale.confirm_delete_title)
         .borders(Borders::ALL)
         .style(Style::default().bg(COLOR_DANGER).fg(COLOR_TEXT));
     
+    let rows = msg.lines().count() as u16 + 2;
     let p = Paragraph::new(msg)
         .block(block)
         .alignment(ratatui::layout::Alignment::Center);
@@ -222,9 +252,9 @@ pub fn ui_confirm_delete(f: &mut Frame, mode: &crate::tui::app::DeleteMode, step
     let height = f.size().height;
     let area = ratatui::layout::Rect::new(
         width.saturating_sub(50) / 2,
-        height.saturating_sub(6) / 2,
+        height.saturating_sub(rows) / 2,
         50.min(width),
-        6.min(height),
+        rows.min(height),
     );
     f.render_widget(Clear, area);
     f.render_widget(p, area);
@@ -292,8 +322,10 @@ pub fn handle_confirm_delete_cloud_profile_keys(app: &mut crate::tui::app::App, 
         crossterm::event::KeyCode::Enter | crossterm::event::KeyCode::Char('y') | crossterm::event::KeyCode::Char('Y') => {
             if index < app.config.cloud_profiles.len() {
                 app.config.cloud_profiles.remove(index);
-                let _ = app.config.save_merged();
-                app.show_toast(locale.cloud_profile_toast_deleted);
+                let result = app.config.save_merged();
+                if app.saved(result) {
+                    app.show_toast(locale.cloud_profile_toast_deleted);
+                }
             }
             app.screen = crate::tui::app::Screen::CloudProfiles;
         }
@@ -417,7 +449,8 @@ pub fn handle_warning_keys(app: &mut crate::tui::app::App, key: crossterm::event
         crossterm::event::KeyCode::Enter |
         crossterm::event::KeyCode::Char('n') | crossterm::event::KeyCode::Char('N') => {
             app.config.global_settings.last_seen_version = env!("CARGO_PKG_VERSION").to_string();
-            let _ = app.config.save_merged();
+            let result = app.config.save_merged();
+            app.saved(result);
             let _ = std::fs::remove_file(crate::system::marcador_primeira_execucao());
             app.screen = crate::tui::app::Screen::Dashboard;
         }

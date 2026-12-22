@@ -137,7 +137,8 @@ impl App {
             }
     }
 
-    pub fn apply_job_input(&mut self) {
+    /// Returns `false`, with the reason in a toast, when the value was refused.
+    pub fn apply_job_input(&mut self) -> bool {
         let val = self.job.input.trim().to_string();
         match self.current_job_field() {
             JobField::Name => self.job.data.name = val,
@@ -187,7 +188,8 @@ impl App {
                     self.job.data.interval_seconds = v;
                     self.job.data.use_global_interval = false;
                 } else {
-                    self.show_toast("Formato inválido! Use: 10m, 5h, 1d");
+                    self.show_toast(crate::i18n::get_locale(&self.config.global_settings.language).msg_invalid_interval);
+                    return false;
                 }
             }
             JobField::CronExpression => {
@@ -224,6 +226,31 @@ impl App {
             _ => {}
         }
         self.enforce_zip_cloud_staging();
+        true
+    }
+
+    /// Asks the daemon to run the jobs at `indices` now. Returns whether they will all run; if
+    /// not, the reason is in a toast.
+    pub fn run_now(&mut self, indices: &[usize]) -> bool {
+        let locale = crate::i18n::get_locale(&self.config.global_settings.language);
+        let jobs = || indices.iter().filter_map(|&i| self.config.jobs.get(i));
+        // The daemon ignores a paused job, and the request would run it when it is resumed.
+        let ids: Vec<String> = jobs().filter(|j| j.is_enabled).map(|j| j.job_id.clone()).collect();
+        let any_paused = ids.len() < jobs().count();
+        if !ids.is_empty() {
+            if !crate::system::daemon_esta_rodando() {
+                self.show_toast(locale.msg_daemon_offline);
+                return false;
+            }
+            let result = self.config.save_and_trigger_jobs(&ids);
+            if !self.saved(result) {
+                return false;
+            }
+        }
+        if any_paused {
+            self.show_toast(locale.msg_job_paused);
+        }
+        !any_paused && !ids.is_empty()
     }
 
     /// What stops the form from being saved, if anything.
@@ -260,13 +287,19 @@ impl App {
         self.enforce_zip_cloud_staging();
 
         // H27: parse::<u32>().unwrap_or(default) escondia erro de digitação do usuário —
-        // um valor não-numérico virava silenciosamente o default, sem nenhum aviso.
+        // um valor não-numérico virava silenciosamente o default. Agora não salva.
         // Campo vazio continua caindo no default sem aviso (não é erro, é "não preenchido").
+        let locale = crate::i18n::get_locale(&self.config.global_settings.language);
         let mut invalid_fields: Vec<&'static str> = Vec::new();
-        let retention_limit = parse_u32_or_warn(&self.job.data.retention_limit, 3, "Retenção (Limite)", &mut invalid_fields);
-        let gfs_keep_daily = parse_u32_or_warn(&self.job.data.gfs_keep_daily, 7, "GFS Diário", &mut invalid_fields);
-        let gfs_keep_weekly = parse_u32_or_warn(&self.job.data.gfs_keep_weekly, 4, "GFS Semanal", &mut invalid_fields);
-        let gfs_keep_monthly = parse_u32_or_warn(&self.job.data.gfs_keep_monthly, 12, "GFS Mensal", &mut invalid_fields);
+        let retention_limit = parse_u32_or_warn(&self.job.data.retention_limit, 3, locale.form_retention, &mut invalid_fields);
+        let gfs_keep_daily = parse_u32_or_warn(&self.job.data.gfs_keep_daily, 7, locale.form_gfs_daily, &mut invalid_fields);
+        let gfs_keep_weekly = parse_u32_or_warn(&self.job.data.gfs_keep_weekly, 4, locale.form_gfs_weekly, &mut invalid_fields);
+        let gfs_keep_monthly = parse_u32_or_warn(&self.job.data.gfs_keep_monthly, 12, locale.form_gfs_monthly, &mut invalid_fields);
+
+        if !invalid_fields.is_empty() {
+            self.show_toast(&locale.msg_invalid_number.replace("{}", &invalid_fields.join(", ")));
+            return false;
+        }
 
         let mut job = JobConfig {
             job_id: edit_index
@@ -282,7 +315,7 @@ impl App {
             interval_seconds: self.job.data.interval_seconds,
             cron_expression: self.job.data.cron_expression.clone(),
             exclude_rules: self.job.data.exclude_rules.clone(),
-            is_enabled: true,
+            is_enabled: edit_index.and_then(|i| self.config.jobs.get(i)).is_none_or(|j| j.is_enabled),
             use_global_interval: self.job.data.use_global_interval,
             use_global_destination: self.job.data.use_global_dest,
             use_global_limit: self.job.data.use_global_limit,
@@ -311,11 +344,16 @@ impl App {
         let now = chrono::Utc::now();
         let base = job.last_backup_time.unwrap_or(now);
         job.update_next_time(base, self.config.global_settings.interval_seconds, &self.config.global_settings.timezone);
+        if job.next_backup_time.is_some_and(|next| next <= now) {
+            // Saving the form is not asking for a backup right now.
+            job.update_next_time(now, self.config.global_settings.interval_seconds, &self.config.global_settings.timezone);
+        }
 
         // H: o índice vem da tela de edição e a lista pode ter encolhido desde então
         // (a TUI recarrega o config do disco a cada 30s). Indexar direto derrubava a TUI
         // ao salvar o formulário.
         let id_salvo = job.job_id.clone();
+        let before = self.config.jobs.clone();
         match edit_index.and_then(|i| self.config.jobs.get_mut(i)) {
             Some(slot) => *slot = job,
             None => self.config.jobs.push(job),
@@ -324,15 +362,16 @@ impl App {
         // O horario acabou de ser recalculado a partir do que o usuario escolheu (modo,
         // intervalo, cron): tem de chegar ao disco, senao o job so passa a obedecer o
         // agendamento novo depois da execucao seguinte.
-        let _ = self.config.save_and_reschedule_jobs(&[id_salvo]);
+        let result = self.config.save_and_reschedule_jobs(&[id_salvo]);
+        if !self.saved(result) {
+            self.config.jobs = before;
+            return false;
+        }
 
         if self.table_state.selected().is_none() && !self.config.jobs.is_empty() {
             self.table_state.select(Some(0));
         }
 
-        if !invalid_fields.is_empty() {
-            self.show_toast(&format!("Aviso: valor inválido em {} — usando padrão.", invalid_fields.join(", ")));
-        }
         true
     }
 

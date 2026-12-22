@@ -1131,6 +1131,11 @@ mod tests {
             !temp.path().join("evil.txt").exists(),
             "entrada com '..' nao pode escapar de restore_dest"
         );
+
+        // Choosing it by hand must not end in "restored".
+        let snapshot = RestoreSnapshot { display_name: "x".to_string(), kind: SnapshotKind::Zip, path: zip_path };
+        let chosen = HashSet::from(["../../evil.txt".to_string()]);
+        assert!(restore_selected_files(&snapshot, &chosen, &dest, None, false, &tx).is_err());
     }
 
     #[test]
@@ -1345,6 +1350,7 @@ fn restore_selected_from_zip(
 
     let mut total = 0u64;
     let mut count = 0;
+    let mut errors = 0;
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -1365,6 +1371,7 @@ fn restore_selected_from_zip(
             Ok(p) => p,
             Err(e) => {
                 let _ = tx.send(format!("⚠ Entrada rejeitada no zip: {}", e));
+                errors += 1;
                 continue;
             }
         };
@@ -1381,6 +1388,9 @@ fn restore_selected_from_zip(
         count += 1;
     }
 
+    if errors > 0 {
+        return Err(format!("{} arquivo(s) selecionado(s) não puderam ser restaurados", errors));
+    }
     let _ = tx.send(format!("✓ {} arquivos restaurados ({} bytes)", count, total));
     Ok(total)
 }

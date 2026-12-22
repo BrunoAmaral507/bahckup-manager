@@ -178,6 +178,8 @@ pub struct RestoreState {
     pub password: String,
     pub editing: bool,
     pub running: bool,
+    /// Where in `App::logs` the messages of the running restore start.
+    pub first_log: usize,
     pub input: String,
     /// Compressão de blocos do job (resolve "usar global" × valor próprio) — a restauração
     /// usava sempre a compressão global e falhava em jobs com valor próprio.

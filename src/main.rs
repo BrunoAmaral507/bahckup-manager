@@ -123,6 +123,15 @@ fn release_daemon_lock(handle: usize) {
     }
 }
 
+/// Separates the daemon from the terminal: it would write over the interface, and closing the
+/// terminal ends every process of the terminal's group.
+#[cfg(not(windows))]
+fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+}
+
 #[cfg(not(windows))]
 fn release_daemon_lock(_file: std::fs::File) {
     // Drop takes care of closing the file
@@ -257,12 +266,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         };
 
                         #[cfg(not(windows))]
-                        let spawn_result = std::process::Command::new(&exe_path).arg("--daemon")
-                            // O daemon herdaria o terminal e escreveria por cima da TUI.
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .spawn();
+                        let spawn_result = detached(std::process::Command::new(&exe_path).arg("--daemon")).spawn();
 
                         match spawn_result {
                             Ok(_) => break,
@@ -488,6 +492,18 @@ mod testes_de_inicializacao {
         release_daemon_lock(primeira);
         let depois = try_acquire_named_lock(nome).expect("solta a trava, a próxima tem de conseguir");
         release_daemon_lock(depois);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_daemon_leaves_the_process_group_of_the_terminal() {
+        let mut child = detached(std::process::Command::new("sleep").arg("30")).spawn().unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        // "pid (name) state ppid pgrp ...": the group must be its own.
+        let group = stat.rsplit(')').next().unwrap().split_whitespace().nth(2).unwrap().to_string();
+        assert_eq!(group, child.id().to_string());
     }
 
     /// Debounce de 10 s do pedido de elevação: duas janelas da TUI abertas quase juntas

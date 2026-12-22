@@ -251,6 +251,42 @@ async fn daemon_recarrega_o_config_quando_a_tui_salva() {
     r.unwrap_or_else(|v| panic!("o daemon não pegou o job criado depois que ele subiu; mensagens: {:?}", v));
 }
 
+/// The config was changed right after the daemon loaded it, and the file has an old date (a
+/// restored copy). Both used to be missed until the next change.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn the_daemon_notices_a_change_whatever_the_date_of_the_file() {
+    let Some(dir) = isolated_data_dir_or_skip("daemon_file_date") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let loaded = gravar(vec![], &dest);
+
+    let mut due = job("DaemonData", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    let _c = CatalogGuard(due.job_id.clone());
+    due.next_backup_time = Some(daqui_a(3));
+    let mut unscheduled = job("DaemonSemHora", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    unscheduled.next_backup_time = None;
+    let mut changed = loaded.clone();
+    changed.jobs = vec![due, unscheduled];
+    changed.save_merged().unwrap();
+    let file = std::fs::File::options().write(true).open(AppConfig::get_config_path()).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(86400)).unwrap();
+    drop(file);
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let daemon = tokio::spawn(crate::engine::start(loaded, tx));
+    let r = esperar_mensagem(&mut rx, "Iniciando backup para o job: DaemonData", Duration::from_secs(15)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    encerrar(daemon).await;
+    r.unwrap_or_else(|v| panic!("the change was missed; messages: {:?}", v));
+    let disk = AppConfig::load().unwrap();
+    assert!(disk.jobs[1].next_backup_time.is_some(), "a new job must get its time written");
+}
+
 /// "Executar backups atrasados" desligado: o horário que passou com o daemon fora do ar
 /// é reagendado sem rodar. É o caso do PC desligado na hora marcada.
 #[tokio::test(flavor = "multi_thread")]

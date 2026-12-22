@@ -57,8 +57,8 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
                     SettingsField::RetentionMode |
                     SettingsField::DebugLog |
                     SettingsField::CheckUpdates => {
-                        app.apply_settings_toggle(code == KeyCode::Left);
                         app.show_toast(locale.msg_save_success);
+                        app.apply_settings_toggle(code == KeyCode::Left); // replaces the message if it fails
                     }
                     _ => {}
                 }
@@ -68,8 +68,10 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
                     if let SettingsField::Destination = app.current_settings_field() {
                         if let Some(folder) = super::dialogo(app, || rfd::FileDialog::new().pick_folder()) {
                             app.config.global_settings.destination = folder.to_string_lossy().to_string();
-                            let _ = app.config.save_merged();
-                            app.show_toast(locale.msg_dest_global_updated);
+                            let result = app.config.save_merged();
+                            if app.saved(result) {
+                                app.show_toast(locale.msg_dest_global_updated);
+                            }
                         }
                     }
                 } else {
@@ -113,7 +115,8 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
                 if let SettingsField::Destination = app.current_settings_field() {
                     if let Some(folder) = super::dialogo(app, || rfd::FileDialog::new().pick_folder()) {
                         app.config.global_settings.destination = folder.to_string_lossy().to_string();
-                        let _ = app.config.save_merged();
+                        let result = app.config.save_merged();
+                        app.saved(result);
                     }
                 }
             }

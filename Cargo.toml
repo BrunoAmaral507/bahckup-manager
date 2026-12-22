@@ -60,7 +60,6 @@ globset = "0.4.18"
 walkdir = "2"
 chrono-tz = "0.10.4"
 suppaftp = { version = "13", default-features = false, features = ["tokio"] }
-notify = "6"
 zeroize = "1.8.2"
 anyhow = "1.0.102"
 tokio-util = { version = "0.7.18", features = ["compat"] }

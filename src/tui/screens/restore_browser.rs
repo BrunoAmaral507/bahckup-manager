@@ -149,7 +149,7 @@ pub fn handle_restore_browser_keys(
             let derived_key = match crate::backup::utils::resolve_encryption_key(&password, &global_key) {
                 Ok(k) => k,
                 Err(e) => {
-                    app.logs.push(format!("{} {}", locale.msg_key_derive_error, e));
+                    app.failure = Some(format!("{} {}", locale.msg_key_derive_error, e));
                     app.screen = Screen::Logs;
                     return;
                 }
@@ -158,7 +158,7 @@ pub fn handle_restore_browser_keys(
             // H: mesma mudança da restauração completa — fora da thread de desenho.
             let name = snapshot.display_name.clone();
             let owned_key = derived_key;
-            app.spawn_restore(name, true, move |tx| {
+            app.spawn_restore(name, move |tx| {
                 crate::backup::restore::restore_selected_files(
                     &snapshot,
                     &selected,

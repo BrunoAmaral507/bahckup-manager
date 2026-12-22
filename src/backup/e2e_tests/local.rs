@@ -934,6 +934,31 @@ async fn an_incomplete_full_copy_does_not_retire_older_backups() {
     assert!(snapshots(&dest, &j).len() <= 3, "a complete copy frees the older ones");
 }
 
+/// Copying is blocking work: on the threads of the scheduler, a few big backups would keep every
+/// other job from starting. Here there is a single thread, and it must stay free.
+#[tokio::test(flavor = "current_thread")]
+async fn a_running_backup_does_not_stop_the_scheduler() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = w.path().join("origem");
+    write(&src.join("grande.bin"), &pseudo_random(40 * 1024 * 1024, 9));
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let j = job("Livre", &src, &dest, BackupMode::Full, BackupFormat::Zip);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut turns = 0;
+    let backup = crate::engine::run_backup(&j, &gs, &tx);
+    tokio::pin!(backup);
+    let outcome = loop {
+        tokio::select! {
+            done = &mut backup => break done.unwrap(),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(1)) => turns += 1,
+        }
+    };
+    assert_eq!(outcome.status, "SUCCESS");
+    assert!(turns >= 8, "the scheduler ran only {} times", turns);
+}
+
 /// Another FTP or SFTP login may start in another folder, where nothing was sent yet. The login
 /// itself is a secret and must not be written in the catalog.
 #[test]

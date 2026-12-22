@@ -14,12 +14,12 @@
 | Perfis Cloud | `Ctrl+P` | — | |
 | Adicionar Job | `a` | — | |
 | Editar Job selecionado | `e` | — | |
-| Executar Job (Run) | `r` | — | |
+| Executar Job (Run) | `r` | — | Uma tarefa pausada não roda: retome antes com `Enter` |
 | Simular Job (Dry Run) | `Shift+R` | — | |
 | Abrir pasta de Origem | `o` | — | **O** = Origem |
 | Abrir pasta de Destino | `Shift+O` | — | Complemento de Origem |
 | Marcar/Desmarcar Job | `Espaço` | — | |
-| Marcar/Desmarcar Todos | `Ctrl+A` | `*` | `*` evita conflito com tmux |
+| Marcar/Desmarcar Todos | `Ctrl+A` | `*` | Só os que a busca mostra. `*` evita conflito com tmux |
 | Pausar/Retomar agendamento | `Enter` | — | |
 | Navegar na lista | `↑` `↓` | — | |
 | Apagar Job | `Delete` | `Backspace` | Compatível com MacBooks |

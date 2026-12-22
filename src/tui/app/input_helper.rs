@@ -1,23 +1,18 @@
 use super::App;
 
+/// Reads an interval such as `30m`. `None` when it is not one or is outside `INTERVAL_RANGE`.
 pub fn parse_duration(s: &str) -> Option<u64> {
     let s = s.trim().to_lowercase();
-    if s.is_empty() { return None; }
-    if let Ok(v) = s.parse::<u64>() { return Some(v); }
-    let num_part: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-    let unit_part: String = s.chars().skip_while(|c| c.is_ascii_digit()).collect();
-    let unit_part = unit_part.trim();
-    if let Ok(num) = num_part.parse::<u64>() {
-        match unit_part {
-            "s" | "seg" | "segundo" | "segundos" => Some(num),
-            "m" | "min" | "minuto" | "minutos" => Some(num * 60),
-            "h" | "hora" | "horas" => Some(num * 3600),
-            "d" | "dia" | "dias" => Some(num * 86400),
-            _ => None
-        }
-    } else {
-        None
-    }
+    let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, unit) = s.split_at(digits);
+    let unit = match unit.trim() {
+        "" | "s" | "seg" | "segundo" | "segundos" => 1,
+        "m" | "min" | "minuto" | "minutos" => 60,
+        "h" | "hora" | "horas" => 3600,
+        "d" | "dia" | "dias" => 86400,
+        _ => return None,
+    };
+    number.parse::<u64>().ok()?.checked_mul(unit).filter(|v| crate::models::INTERVAL_RANGE.contains(v))
 }
 
 pub fn format_duration_friendly(secs: u64) -> String {
@@ -148,6 +143,15 @@ mod tests {
         assert_eq!(parse_duration("1Dia"), Some(86400));
         assert_eq!(parse_duration("3 minutos"), Some(180));
         assert_eq!(parse_duration("2 HORAS"), Some(7200));
+    }
+
+    #[test]
+    fn parse_duration_rejects_what_would_run_all_the_time_or_overflow() {
+        for text in ["0", "0h", "9", "18446744073709551615", "18446744073709551615d", "3651d"] {
+            assert_eq!(parse_duration(text), None, "{}", text);
+        }
+        assert_eq!(parse_duration("10"), Some(10));
+        assert_eq!(parse_duration("3650d"), Some(3650 * 86400));
     }
 
     #[test]

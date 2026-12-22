@@ -104,7 +104,7 @@ pub fn handle_restore_keys(
                     let derived_key = match crate::backup::utils::resolve_encryption_key(&password, &global_key) {
                         Ok(k) => k,
                         Err(e) => {
-                            app.logs.push(format!("{} {}", locale.msg_key_derive_error, e));
+                            app.failure = Some(format!("{} {}", locale.msg_key_derive_error, e));
                             app.screen = Screen::Logs;
                             return;
                         }
@@ -115,7 +115,7 @@ pub fn handle_restore_keys(
                     // chegam; o resultado final é tratado no laço principal da TUI.
                     let name = set[0].display_name.clone();
                     let owned_key = derived_key;
-                    app.spawn_restore(name, false, move |tx| {
+                    app.spawn_restore(name, move |tx| {
                         crate::backup::execute_restore_set(
                             &set,
                             std::path::Path::new(&dest),

@@ -25,6 +25,12 @@ Data loss fixes. Update as soon as you can.
 - Changing the Google Drive account, or the FTP or SFTP user, sends everything to the new place. Before, the job could answer "no changes".
 - **Two computers in the same cloud folder:** block cleanup waits for the other one to finish sending. Update all of them, because 1.0.1 does not say that it is sending.
 - A job with a dot in its name (`site.com`) in zip format no longer writes to the same file every time. The form refuses a repeated name, retention 0 and an invalid cron expression, and accepts the usual 5-field cron (`0 3 * * *`).
+- **The program no longer says "saved" when saving failed.** The message gives the reason and the form stays open. An invalid number or interval is no longer replaced silently either.
+- When a restore fails, the reason and the missing files stay on screen until you close them.
+- **Mark all and delete** only affect the jobs that the search shows, and the confirmation lists their names. Before, searching "test", marking all and deleting erased every job.
+- Editing a paused job no longer resumes it or starts a backup right away. `r` on a paused job explains why it does not run.
+- **Interval:** from 10 seconds to 10 years. The value 0 ran without stopping, and a huge number crashed the program.
+- The service notices every change made in the interface, and a big backup no longer delays the other jobs. On Linux, closing the terminal does not stop the service started by the interface.
 - If `config.json` cannot be read, the program says so instead of erasing every job.
 - **FTP:** accounts that do not start in `/` can restore what they sent, and nested folders work in Blocks mode.
 - **Google Drive:** uploads longer than an hour no longer fail. **S3:** files above 78 GB are accepted.

@@ -86,9 +86,7 @@ pub fn handle_dashboard_keys(app: &mut App, key: crossterm::event::KeyEvent) {
             app.screen = Screen::CloudProfiles;
         }
         KeyCode::Char('a') | KeyCode::Char('A') if modifiers.contains(crossterm::event::KeyModifiers::CONTROL) => {
-            let all_selected = app.selected_jobs.iter().all(|&s| s);
-            let new_state = !all_selected;
-            app.selected_jobs.fill(new_state);
+            app.toggle_all();
         }
         KeyCode::Char('a') => {
             app.job.field = 0;
@@ -127,40 +125,14 @@ pub fn handle_dashboard_keys(app: &mut App, key: crossterm::event::KeyEvent) {
                     }
                 }
             } else {
-                // Execução normal
                 // O backup não roda aqui: isto só marca o horário no config.json para o
-                // daemon pegar. Sem daemon no ar a tecla não produzia backup nenhum e
-                // também não avisava — o usuário ficava esperando algo que não vinha.
-                if !crate::system::daemon_esta_rodando() {
-                    app.show_toast(locale.msg_daemon_offline);
-                    return;
-                }
+                // daemon pegar.
                 if let Ok(new_config) = crate::models::AppConfig::load() {
                     app.config = new_config;
                 }
-
-                let selected: Vec<usize> = app.selected_jobs.iter().enumerate()
-                    .filter(|(_, &s)| s)
-                    .map(|(i, _)| i)
-                    .collect();                let mut jobs_to_trigger = Vec::new();
-                if !selected.is_empty() {
-                    for idx in selected {
-                        if idx < app.config.jobs.len() {
-                            jobs_to_trigger.push(app.config.jobs[idx].job_id.clone());
-                        }
-                    }
-                    let _ = app.config.save_and_trigger_jobs(&jobs_to_trigger);
-                    app.selected_jobs.iter_mut().for_each(|s| *s = false);
-                } else {
-                    if let Some(table_idx) = app.table_state.selected() {
-                        let filtered = app.filtered_indices();
-                        if let Some(&real_idx) = filtered.get(table_idx) {
-                            if real_idx < app.config.jobs.len() {
-                                jobs_to_trigger.push(app.config.jobs[real_idx].job_id.clone());
-                                let _ = app.config.save_and_trigger_jobs(&jobs_to_trigger);
-                            }
-                        }
-                    }
+                let targets = app.target_jobs();
+                if app.run_now(&targets) {
+                    app.selected_jobs.fill(false);
                 }
             }
         }
@@ -184,9 +156,7 @@ pub fn handle_dashboard_keys(app: &mut App, key: crossterm::event::KeyEvent) {
             }
         }
         KeyCode::Char('x') | KeyCode::Char('X') | KeyCode::Char('*') => {
-            let all_selected = app.selected_jobs.iter().all(|&s| s);
-            let new_state = !all_selected;
-            app.selected_jobs.fill(new_state);
+            app.toggle_all();
         }
         KeyCode::Char(' ') => {
             app.toggle_selection();
@@ -204,75 +174,33 @@ pub fn handle_dashboard_keys(app: &mut App, key: crossterm::event::KeyEvent) {
             }
 
             let now = chrono::Utc::now();
-            let selected: Vec<usize> = app.selected_jobs.iter().enumerate()
-                .filter(|(_, &s)| s)
-                .map(|(i, _)| i)
-                .collect();
-                
-            let update_next_time = |job: &mut crate::models::JobConfig, global: &crate::models::GlobalSettings| {
-                if let Some(next) = job.next_backup_time {
-                    if next <= now {
+            let targets = app.target_jobs();
+            let resume = targets.iter().any(|&i| !app.config.jobs[i].is_enabled);
+            let global = app.config.global_settings.clone();
+            let mut rescheduled = Vec::new();
+            for i in targets {
+                let job = &mut app.config.jobs[i];
+                job.is_enabled = resume;
+                // Se estamos resumindo e o tempo passou, reagenda para o futuro ao invés de rodar na hora
+                if resume {
+                    if job.next_backup_time.is_some_and(|next| next <= now) {
                         job.update_next_time(now, global.interval_seconds, &global.timezone);
                     }
-                }
-            };
-
-            if !selected.is_empty() {
-                // H: `app.config` acabou de ser recarregado do disco logo acima e a lista
-                // de jobs pode ter encolhido (outra janela da TUI, edição externa),
-                // enquanto `selected_jobs` ainda tem o tamanho antigo. Indexar direto
-                // derrubava a TUI numa tecla normal.
-                let any_paused = selected.iter().any(|&i| app.config.jobs.get(i).is_some_and(|j| !j.is_enabled));
-                let global = app.config.global_settings.clone();
-                let mut reagendados = Vec::new();
-                for &idx in &selected {
-                    let Some(job) = app.config.jobs.get_mut(idx) else { continue };
-                    job.is_enabled = any_paused;
-                    
-                    // Se estamos resumindo e o tempo passou, reagenda para o futuro ao invés de rodar na hora
-                    if any_paused {
-                        update_next_time(job, &global);
-                        reagendados.push(job.job_id.clone());
-                    }
-                }
-                if let Err(e) = app.config.save_and_reschedule_jobs(&reagendados) { app.show_toast(&format!("{}: {}", locale.msg_error, e)); }
-            } else {
-                // Sem seleção: toggle no focado
-                if let Some(table_idx) = app.table_state.selected() {
-                    let filtered = app.filtered_indices();
-                    if let Some(&real_idx) = filtered.get(table_idx) {
-                        let Some(job) = app.config.jobs.get_mut(real_idx) else { return };
-                        let new_state = !job.is_enabled;
-                        job.is_enabled = new_state;
-                        
-                        // Se estamos resumindo e o tempo passou, reagenda para o futuro ao invés de rodar na hora
-                        let mut reagendados = Vec::new();
-                        if new_state {
-                            let global = app.config.global_settings.clone();
-                            update_next_time(job, &global);
-                            reagendados.push(job.job_id.clone());
-                        }
-                        
-                        if let Err(e) = app.config.save_and_reschedule_jobs(&reagendados) { app.show_toast(&format!("{}: {}", locale.msg_error, e)); }
-                    }
+                    rescheduled.push(job.job_id.clone());
                 }
             }
+            let result = app.config.save_and_reschedule_jobs(&rescheduled);
+            app.saved(result);
         }
         KeyCode::Delete | KeyCode::Backspace => {
-            let selected: Vec<usize> = app.selected_jobs.iter().enumerate()
-                .filter(|(_, &s)| s)
-                .map(|(i, _)| i)
-                .collect();
-            if !selected.is_empty() {
-                // Com seleção: deletar selecionados (confirmação dupla)
-                app.screen = Screen::ConfirmDelete(crate::tui::app::DeleteMode::Multiple(selected), 1);
+            let marked = app.marked_jobs();
+            let mode = if marked.is_empty() {
+                app.target_jobs().first().map(|&i| crate::tui::app::DeleteMode::Single(i))
             } else {
-                // Sem seleção: deletar o focado (confirmação simples)
-                if let Some(table_idx) = app.table_state.selected() {
-                    if let Some(&real_idx) = filtered.get(table_idx) {
-                        app.screen = Screen::ConfirmDelete(crate::tui::app::DeleteMode::Single(real_idx), 1);
-                    }
-                }
+                Some(crate::tui::app::DeleteMode::Multiple(marked)) // confirmação dupla
+            };
+            if let Some(mode) = mode {
+                app.screen = Screen::ConfirmDelete(mode, 1);
             }
         }
         KeyCode::F(5) | KeyCode::Char('t') | KeyCode::Char('T') => {
@@ -524,9 +452,10 @@ pub fn ui_dashboard(f: &mut Frame, app: &mut App, locale: &crate::i18n::Locale) 
         Span::raw(format!(" {} ", locale.shortcut_help)),
     ];
 
-    if app.has_selection() {
+    let marked = app.marked_jobs().len();
+    if marked > 0 {
         footer_spans.push(Span::styled(
-            format!(" │ {}: {}", locale.shortcut_sel_count, app.selected_count()),
+            format!(" │ {}: {}", locale.shortcut_sel_count, marked),
             Style::default().fg(COLOR_SECONDARY).add_modifier(Modifier::BOLD),
         ));
     }

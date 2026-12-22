@@ -79,6 +79,8 @@ pub struct App {
     // UI enhancements
     pub show_help: bool,
     pub toast: Option<(String, std::time::Instant)>,
+    /// Why something failed, shown until a key closes it.
+    pub failure: Option<String>,
     /// Algo escreveu direto no terminal, fora do ratatui: o próximo quadro tem de ser inteiro.
     pub redesenhar_tudo: bool,
 
@@ -203,6 +205,7 @@ impl App {
 
             show_help: false,
             toast: None,
+            failure: None,
             redesenhar_tudo: false,
             verify_report: None,
             update: None,
@@ -240,6 +243,19 @@ impl App {
 
     pub fn show_toast(&mut self, message: &str) {
         self.toast = Some((message.to_string(), std::time::Instant::now()));
+    }
+
+    /// Whether the config was written. If not, shows why and goes back to what is on disk, so
+    /// the screen does not show a change that was lost.
+    pub fn saved(&mut self, result: Result<(), Box<dyn std::error::Error>>) -> bool {
+        let Err(e) = result else { return true };
+        let locale = crate::i18n::get_locale(&self.config.global_settings.language);
+        self.show_toast(&format!("{} {}", locale.msg_not_saved, e));
+        if let Ok(config) = crate::models::AppConfig::load() {
+            self.config = config;
+            self.sync_selected_jobs();
+        }
+        false
     }
 
     /// Trocar a senha não regrava os backups existentes: eles continuam precisando da
@@ -336,12 +352,32 @@ impl App {
         }
     }
 
-    pub fn has_selection(&self) -> bool {
-        self.selected_jobs.iter().any(|&s| s)
+    /// The marked jobs that the search shows. A hidden one must never be acted on.
+    pub fn marked_jobs(&self) -> Vec<usize> {
+        let mut visible = self.filtered_indices();
+        visible.retain(|&i| self.selected_jobs.get(i).copied().unwrap_or(false));
+        visible
     }
 
-    pub fn selected_count(&self) -> usize {
-        self.selected_jobs.iter().filter(|&&s| s).count()
+    /// What a key acts on: the marked jobs or, with none, the one under the cursor.
+    pub fn target_jobs(&self) -> Vec<usize> {
+        let marked = self.marked_jobs();
+        if !marked.is_empty() {
+            return marked;
+        }
+        let focused = self.table_state.selected().and_then(|i| self.filtered_indices().get(i).copied());
+        focused.into_iter().collect()
+    }
+
+    /// Marks every job that the search shows, or unmarks them if all are marked.
+    pub fn toggle_all(&mut self) {
+        let visible = self.filtered_indices();
+        let mark = self.marked_jobs().len() < visible.len();
+        for i in visible {
+            if let Some(marked) = self.selected_jobs.get_mut(i) {
+                *marked = mark;
+            }
+        }
     }
 
     pub fn next(&mut self) {

@@ -1,7 +1,6 @@
 use std::time::Duration;
 use chrono::Utc;
 use crate::models::AppConfig;
-use notify::{Watcher, RecursiveMode, EventKind};
 
 /// Reagenda `job` e avisa quando o cron não pôde ser interpretado. Sem o aviso o job
 /// fica com `next_backup_time: None` e simplesmente para de rodar, calado.
@@ -52,6 +51,21 @@ fn deve_verificar(
     }
 }
 
+/// Runs a backup outside the threads of the scheduler: copying is blocking work, and as many
+/// backups at once as the computer has cores would stop every other job. A crash in the backup
+/// comes back as an error, so it is recorded and notified like any other.
+pub async fn run_backup(
+    job: &crate::models::JobConfig,
+    global: &crate::models::GlobalSettings,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> anyhow::Result<crate::backup::BackupOutcome> {
+    let (job, global, tx) = (job.clone(), global.clone(), tx.clone());
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || runtime.block_on(crate::backup::execute_backup(&job, &global, &tx)))
+        .await
+        .unwrap_or_else(|e| Err(anyhow::anyhow!("O backup foi interrompido: {}", e)))
+}
+
 pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender<String>) {
     let mut run_dir = crate::system::get_data_dir();
     run_dir.push("run");
@@ -85,65 +99,42 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
         }
     }
 
-    let mut last_modified = std::time::SystemTime::now();
+    // Date of the config in memory. Unknown at first: it may have changed since it was loaded.
+    let mut loaded_date = None;
     // Avisa uma vez só, não a cada segundo, enquanto os segredos estiverem fora de alcance.
     let mut avisou_segredos = false;
     let segredos_cache = crate::secrets::DekCache::new();
 
-    let (tx_notify, mut rx_notify) = tokio::sync::mpsc::unbounded_channel();
-    let mut watcher_opt = match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                let _ = tx_notify.send(());
-            }
-        }
-    }) {
-        Ok(w) => Some(w),
-        Err(e) => {
-            eprintln!("Falha ao inicializar watcher: {}. Fallback para polling.", e);
-            None
-        }
-    };
-
     let config_path = crate::models::AppConfig::get_config_path();
-    if let Some(watcher) = &mut watcher_opt {
-        if let Some(parent) = std::path::Path::new(&config_path).parent() {
-            let _ = watcher.watch(parent, RecursiveMode::NonRecursive);
-        }
-    }
     loop {
         // 1. Dormir por 1 segundo (mantido para o tick de agendamento)
         tokio::time::sleep(Duration::from_secs(1)).await;
         
-        // 1.5 Recarregar configurações do arquivo apenas se houve evento do notify ou fallback
-        let mut config_changed = watcher_opt.is_none();
-        while rx_notify.try_recv().is_ok() {
-            config_changed = true;
-        }
+        // Jobs whose times changed in this turn. Only these are written: writing the times of the
+        // others would undo a "run now" that the interface has just saved.
+        let mut changed: Vec<crate::models::JobConfig> = Vec::new();
 
-        if config_changed {
-            if let Ok(meta) = std::fs::metadata(&config_path) {
-                if let Ok(modified) = meta.modified() {
-                    if modified > last_modified {
-                        if let Ok(mut new_config) = AppConfig::load() {
-                            // H2: Garantir que jobs novos (sem next_backup_time) sejam agendados
-                            let tz = &new_config.global_settings.timezone;
-                            let global_interval = new_config.global_settings.interval_seconds;
-                            for job in &mut new_config.jobs {
-                                if job.is_enabled && job.next_backup_time.is_none() {
-                                    job.update_next_time(Utc::now(), global_interval, tz);
-                                }
-                            }
-                            config = new_config;
-                            last_modified = modified;
+        // `!=` and not `>`: a restored or copied config.json may have an older date.
+        let date = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
+        if date.is_some() && date != loaded_date {
+            if let Ok(mut new_config) = AppConfig::load() {
+                // H2: Garantir que jobs novos (sem next_backup_time) sejam agendados
+                let tz = &new_config.global_settings.timezone;
+                let global_interval = new_config.global_settings.interval_seconds;
+                for job in &mut new_config.jobs {
+                    if job.is_enabled && job.next_backup_time.is_none() {
+                        job.update_next_time(Utc::now(), global_interval, tz);
+                        if job.next_backup_time.is_some() {
+                            changed.push(job.clone());
                         }
                     }
                 }
+                config = new_config;
+                loaded_date = date;
             }
         }
 
         let now = Utc::now();
-        let mut needs_save = false;
 
         // Segredos fora de alcance (daemon numa identidade que ainda não tem embrulho
         // próprio): não dá para rodar. A chave de criptografia e as credenciais de nuvem
@@ -185,7 +176,7 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
                                 job.name
                             ));
                             reagendar(job, &config.global_settings, now, &tx);
-                            needs_save = true;
+                            changed.push(job.clone());
                             continue;
                         }
 
@@ -204,7 +195,7 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
                         job.last_backup_time = Some(now);
                         
                         reagendar(job, &config.global_settings, now, &tx);
-                        needs_save = true;
+                        changed.push(job.clone());
 
                         if is_running {
                             continue;
@@ -223,7 +214,7 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
                                 running_jobs: running_jobs_clone,
                             };
                             let _ = tx_clone.send(format!("Iniciando backup para o job: {}", job_clone.name));
-                            match crate::backup::execute_backup(&job_clone, &global_settings, &tx_clone).await {
+                            match run_backup(&job_clone, &global_settings, &tx_clone).await {
                                 Ok(outcome) if job_clone.enable_notifications => {
                                     // H: liga a notificação de sucesso, que só existia
                                     // comentada — "Notificar em Sucesso" nunca disparava
@@ -291,7 +282,7 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
             if deve_verificar(job, now, config.global_settings.verify_interval_hours) {
                 {
                     job.last_verify_time = Some(now);
-                    needs_save = true;
+                    changed.push(job.clone());
 
                     let job_clone = job.clone();
                     let tx_clone = tx.clone();
@@ -322,23 +313,19 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
             }
         }
         
-        if needs_save {
+        if !changed.is_empty() {
             // H4: Log falha ao salvar config em vez de silenciar
             // H: grava só os horários de agendamento, relendo o arquivo sob a trava. Com
             // `save()` (config inteiro vindo da memória) o daemon desfazia uma alteração
             // que o usuário tivesse acabado de salvar na TUI e ainda não recarregada.
-            let jobs_clone = config.jobs.clone();
             let save_result = tokio::task::spawn_blocking(move || {
-                crate::models::AppConfig::save_schedule_times(&jobs_clone).map_err(|e| e.to_string())
+                crate::models::AppConfig::save_schedule_times(&changed).map_err(|e| e.to_string())
             }).await.unwrap_or_else(|e| Err(e.to_string()));
             if let Err(e) = save_result {
                 let _ = tx.send(format!("Erro ao salvar config após backup: {}", e));
             }
-            if let Ok(meta) = std::fs::metadata(crate::models::AppConfig::get_config_path()) {
-                if let Ok(modified) = meta.modified() {
-                    last_modified = modified;
-                }
-            }
+            // `loaded_date` stays as it was, so the file is read again in the next turn: the
+            // interface may have saved a change just before this write.
         }
     }
 }

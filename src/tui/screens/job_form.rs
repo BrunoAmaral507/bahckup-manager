@@ -51,7 +51,9 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
 
     if app.job.editing {
         if code == KeyCode::F(2) {
-            app.apply_job_input();
+            if !app.apply_job_input() {
+                return;
+            }
             app.job.editing = false;
             save_and_close(app, edit_index, locale);
             return;
@@ -59,9 +61,11 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
         match code {
             KeyCode::Enter => {
                 let chave_antiga = chave_em_uso(app);
-                app.apply_job_input();
-                app.job.editing = false;
                 app.show_toast(locale.msg_update_temp);
+                if !app.apply_job_input() {
+                    return;
+                }
+                app.job.editing = false;
                 let chave_nova = chave_em_uso(app);
                 app.avisar_troca_de_senha(&chave_antiga, &chave_nova);
             }
@@ -102,8 +106,8 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
                     JobField::EnableNotifications |
                     JobField::RetentionMode |
                     JobField::UseVss => {
-                        app.apply_job_toggle(code == KeyCode::Left);
                         app.show_toast(locale.msg_update_temp);
+                        app.apply_job_toggle(code == KeyCode::Left);
                     }
                     _ => {}
                 }

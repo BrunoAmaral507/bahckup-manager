@@ -245,6 +245,43 @@ async fn painel_shift_r_faz_o_ensaio_e_enter_fecha_o_relatorio() {
     );
 }
 
+/// "Mark all" and Delete act on what the search shows. A job hidden by it stays untouched.
+#[test]
+fn mark_all_and_delete_ignore_the_jobs_hidden_by_the_search() {
+    let _db = db_lock();
+    let w = workdir();
+    let gs = global_settings(&w.path().join("destino"));
+    for (key, mods) in [(KeyCode::Char('x'), KeyModifiers::NONE), (KeyCode::Char('a'), KeyModifiers::CONTROL)] {
+        let mut app = app_com(tres_jobs(w.path(), &gs), &gs);
+        painel(&mut app, KeyCode::Char(' ')); // marks Documentos, hidden by the search below
+        painel(&mut app, KeyCode::Char('/'));
+        digitar_painel(&mut app, "cont");
+        painel(&mut app, KeyCode::Enter);
+        painel_com(&mut app, key, mods);
+        assert_eq!(app.selected_jobs, vec![true, false, true]);
+        painel(&mut app, KeyCode::Delete);
+        assert_eq!(app.screen, Screen::ConfirmDelete(DeleteMode::Multiple(vec![2]), 1));
+        app.screen = Screen::Dashboard;
+        painel_com(&mut app, key, mods);
+        assert_eq!(app.selected_jobs, vec![true, false, false], "the second time unmarks only the visible ones");
+        painel(&mut app, KeyCode::Delete);
+        assert_eq!(app.screen, Screen::ConfirmDelete(DeleteMode::Single(2), 1));
+    }
+}
+
+/// The daemon ignores a paused job; asking for it must say so instead of doing nothing.
+#[test]
+fn running_a_paused_job_explains_why_it_does_not_run() {
+    let _db = db_lock();
+    let w = workdir();
+    let gs = global_settings(&w.path().join("destino"));
+    let mut jobs = tres_jobs(w.path(), &gs);
+    jobs[0].is_enabled = false;
+    let mut app = app_com(jobs, &gs);
+    assert!(!app.run_now(&[0]));
+    assert_eq!(app.toast.clone().unwrap().0, locale().msg_job_paused);
+}
+
 #[test]
 fn painel_delete_pergunta_antes_e_n_cancela() {
     let _db = db_lock();
@@ -759,7 +796,7 @@ fn painel_excluir_varios_confirmado_exclui_todos_os_marcados() {
     let disco = do_disco();
     assert_eq!(disco.jobs.len(), 1);
     assert_eq!(disco.jobs[0].name, "Contratos", "só o não-marcado pode sobrar");
-    assert!(!app.has_selection(), "a seleção tem de ser limpa depois de excluir");
+    assert!(app.marked_jobs().is_empty(), "a seleção tem de ser limpa depois de excluir");
 }
 
 #[test]
@@ -1018,6 +1055,54 @@ fn the_job_form_refuses_what_would_break_the_job() {
         d.use_global_limit = false;
         d.retention_limit = "0".into();
     }), locale.msg_retention_zero);
+    assert_eq!(attempt(&|d| {
+        d.use_global_limit = false;
+        d.retention_limit = "1O".into();
+    }), locale.msg_invalid_number.replace("{}", locale.form_retention));
+
+    // Typed and confirmed in the field itself: the reason shows and the field stays open.
+    let mut app = app_com(jobs.clone(), &gs);
+    app.screen = Screen::AddJob;
+    app.job.data = crate::tui::app::JobFormData::from_job(&jobs[1]);
+    app.job.data.schedule_mode = crate::models::ScheduleMode::Interval;
+    assert!(ir_ate_job(&mut app, crate::tui::app::state::JobField::Interval));
+    for key in [KeyCode::Enter, KeyCode::F(2)] {
+        app.job.editing = true;
+        app.job.input = "0".into();
+        form_job(&mut app, key, None);
+        assert_eq!(app.toast.clone().unwrap().0, locale.msg_invalid_interval);
+        assert!(app.job.editing && app.screen == Screen::AddJob);
+    }
+}
+
+/// When config.json cannot be written the form stays open and says why. It used to say "saved".
+#[test]
+#[ignore]
+fn a_config_that_cannot_be_written_is_not_reported_as_saved() {
+    let Some(dir) = isolated_data_dir_or_skip("config_cannot_be_written") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let _db = db_lock();
+    let w = workdir();
+    let gs = global_settings(&w.path().join("destino"));
+    let mut app = app_salvo(tres_jobs(w.path(), &gs), &gs);
+    let path = AppConfig::get_config_path();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap(); // a folder in its place refuses the write
+
+    app.screen = Screen::AddJob;
+    app.job.data = crate::tui::app::JobFormData::from_job(&app.config.jobs[1]);
+    app.job.data.name = "Nova".into();
+    form_job(&mut app, KeyCode::F(2), None);
+    let form = (app.screen.clone(), app.config.jobs.len(), app.toast.clone().unwrap().0);
+    app.settings.input = "7".into();
+    ir_ate_config(&mut app, crate::tui::app::state::SettingsField::Retention);
+    let setting = app.apply_settings_input();
+    std::fs::remove_dir(&path).unwrap();
+
+    assert_eq!((form.0, form.1), (Screen::AddJob, 3));
+    assert!(form.2.starts_with(locale().msg_not_saved), "{}", form.2);
+    assert!(!setting);
 }
 
 /// A config.json that cannot be read holds every job of the user: it must never be replaced by

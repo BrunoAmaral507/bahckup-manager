@@ -14,7 +14,7 @@ use ratatui::{backend::CrosstermBackend, Terminal};
 
 use crate::models::AppConfig;
 use app::Screen;
-use screens::popups::{ui_help_popup, ui_verify_popup, ui_toast, ui_confirm_delete, handle_confirm_delete_keys, ui_confirm_delete_logs, handle_confirm_delete_logs_keys, ui_confirm_delete_cloud_profile, handle_confirm_delete_cloud_profile_keys, ui_warning, handle_warning_keys, ui_dry_run_popup, ui_unlock_secrets_popup, handle_unlock_secrets_keys, ui_set_recovery_passphrase_popup, handle_set_recovery_passphrase_keys, ui_confirm_remove_recovery_passphrase, handle_confirm_remove_recovery_passphrase_keys};
+use screens::popups::{ui_help_popup, ui_verify_popup, ui_toast, ui_failure, ui_confirm_delete, handle_confirm_delete_keys, ui_confirm_delete_logs, handle_confirm_delete_logs_keys, ui_confirm_delete_cloud_profile, handle_confirm_delete_cloud_profile_keys, ui_warning, handle_warning_keys, ui_dry_run_popup, ui_unlock_secrets_popup, handle_unlock_secrets_keys, ui_set_recovery_passphrase_popup, handle_set_recovery_passphrase_keys, ui_confirm_remove_recovery_passphrase, handle_confirm_remove_recovery_passphrase_keys};
 use screens::logs::{ui_logs, handle_logs_keys};
 use screens::settings::{ui_settings, handle_settings_keys};
 use screens::restore::{ui_restore, handle_restore_keys};
@@ -87,6 +87,13 @@ fn popup_consumiu_a_tecla(app: &mut app::App, key: &crossterm::event::KeyEvent) 
         return true;
     }
 
+    if app.failure.is_some() {
+        if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            app.failure = None;
+        }
+        return true;
+    }
+
     if app.verify_report.is_some() {
         if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
             app.verify_report = None;
@@ -102,10 +109,10 @@ fn popup_consumiu_a_tecla(app: &mut app::App, key: &crossterm::event::KeyEvent) 
                 if let Some(report) = &app.dry_run_report {
                     let job_name = report.job_name.clone();
                     if let Some(job_idx) = app.config.jobs.iter().position(|j| j.name == job_name) {
-                        let id = app.config.jobs[job_idx].job_id.clone();
-                        let _ = app.config.save_and_trigger_jobs(&[id]);
                         app.dry_run_report = None;
-                        app.show_toast("Backup iniciado via Dry Run");
+                        if app.run_now(&[job_idx]) {
+                            app.show_toast("Backup iniciado via Dry Run");
+                        }
                     }
                 }
             }
@@ -140,6 +147,31 @@ fn aplicar_token_oauth(app: &mut app::App, res: Result<String, String>, target: 
             app.show_toast(&format!("Erro OAuth: {}", e));
         }
     }
+}
+
+fn finish_restore(app: &mut app::App, done: app::restore::RestoreDone) {
+    app.restore.running = false;
+    let locale = crate::i18n::get_locale(&app.config.global_settings.language);
+    match done.result {
+        Ok(Some(total)) => {
+            app.logs.push(format!(
+                "{}: {} {} '{}'",
+                locale.browser_done, total, locale.browser_bytes_from, done.snapshot_name,
+            ));
+            app.show_toast(locale.msg_restore_success);
+        }
+        Ok(None) => {
+            app.logs.push(format!("{} {}", locale.msg_restore_success, done.snapshot_name));
+        }
+        Err(e) => {
+            // The files that failed were named along the way, in warnings no screen shows.
+            let details = app.logs[app.restore.first_log.min(app.logs.len())..].iter()
+                .filter(|m| m.starts_with('⚠'))
+                .fold(String::new(), |text, m| text + "\n" + m);
+            app.failure = Some(format!("{} {}\n{}\n{}", locale.msg_restore_error, done.snapshot_name, e, details));
+        }
+    }
+    app.screen = Screen::Logs;
 }
 
 fn run_app<B: ratatui::backend::Backend>(
@@ -204,29 +236,7 @@ fn run_app<B: ratatui::backend::Backend>(
             app.logs.push(msg);
         }
         if let Ok(done) = app.restore_done_rx.try_recv() {
-            app.restore.running = false;
-            let locale = crate::i18n::get_locale(&app.config.global_settings.language);
-            match done.result {
-                Ok(Some(total)) => {
-                    app.logs.push(format!(
-                        "{}: {} {} '{}'",
-                        locale.browser_done, total, locale.browser_bytes_from, done.snapshot_name,
-                    ));
-                    app.show_toast(locale.msg_restore_success);
-                }
-                Ok(None) => {
-                    app.logs.push(format!("{} {}", locale.msg_restore_success, done.snapshot_name));
-                }
-                Err(e) if done.selective => {
-                    app.logs.push(format!("{} {}", locale.browser_error, e));
-                    app.show_toast(locale.msg_restore_error);
-                }
-                Err(e) => {
-                    app.logs.push(format!("{} {}", locale.msg_restore_error, e));
-                    app.show_toast(locale.msg_restore_error);
-                }
-            }
-            app.screen = Screen::Logs;
+            finish_restore(app, done);
         }
 
         app.poll_update();
@@ -343,7 +353,7 @@ fn ui(f: &mut ratatui::Frame, app: &mut app::App) {
         Screen::EditJob(_) => ui_job_form(f, app, locale.form_edit_job, locale),
         Screen::ConfirmDelete(mode, step) => {
             ui_dashboard(f, app, locale);
-            ui_confirm_delete(f, &mode, step, locale);
+            ui_confirm_delete(f, &app.config.jobs, &mode, step, locale);
         }
         Screen::ConfirmDeleteLogs(mode) => {
             ui_logs(f, app, locale);
@@ -391,6 +401,10 @@ fn ui(f: &mut ratatui::Frame, app: &mut app::App) {
 
     if let (Some(step), Some(version)) = (&app.update, crate::atualizacao::disponivel()) {
         screens::update::ui_update(f, step, version, locale);
+    }
+
+    if let Some(msg) = &app.failure {
+        ui_failure(f, msg, locale);
     }
 
     if let Some((msg, time)) = &app.toast {
@@ -527,6 +541,41 @@ mod testes {
         let mut terminal = Terminal::new(TestBackend::new(largura, altura)).unwrap();
         let quadro = terminal.draw(|f| ui(f, app)).unwrap();
         quadro.buffer.content.iter().map(|c| c.symbol()).collect()
+    }
+
+    /// The user may be away during a long restore: the reason of a failure waits for them.
+    #[test]
+    fn a_failed_restore_stays_on_screen_with_its_reason() {
+        let mut app = app_de_exemplo();
+        app.logs.push("⚠ aviso antigo".to_string());
+        app.restore.first_log = app.logs.len();
+        app.logs.push("⚠ foto.jpg: acesso negado".to_string());
+        finish_restore(&mut app, app::restore::RestoreDone {
+            snapshot_name: "Fotos_20260101_000000".to_string(),
+            result: Err("1 arquivo(s) não restaurado(s)".to_string()),
+        });
+        let screen = texto_da_tela(&mut app, 100, 30);
+        assert!(screen.contains("1 arquivo(s) não restaurado(s)") && screen.contains("foto.jpg: acesso negado"), "{screen}");
+        assert!(!screen.contains("aviso antigo"));
+        assert!(popup_consumiu_a_tecla(&mut app, &tecla(KeyCode::Char('d'))) && app.failure.is_some());
+        assert!(popup_consumiu_a_tecla(&mut app, &tecla(KeyCode::Enter)) && app.failure.is_none());
+        app.failure = Some("x".repeat(3000));
+        for (width, height) in [(80, 24), (20, 6), (1, 1)] {
+            desenhar(&mut app, width, height);
+        }
+    }
+
+    #[test]
+    fn the_delete_question_names_the_jobs() {
+        let mut app = app_de_exemplo();
+        for (mode, step) in [(app::DeleteMode::Multiple(vec![0, 1]), 1), (app::DeleteMode::Multiple(vec![0, 1]), 2)] {
+            app.screen = Screen::ConfirmDelete(mode, step);
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let frame = terminal.draw(|f| ui(f, &mut app)).unwrap();
+            // Only the red box: the names are also in the list behind it.
+            let text: String = frame.buffer.content.iter().filter(|c| c.bg == theme::COLOR_DANGER).map(|c| c.symbol()).collect();
+            assert!(text.contains("Documentos") && text.contains("Fotos da família") && text.contains("(Y/Enter)"), "{text}");
+        }
     }
 
     #[test]

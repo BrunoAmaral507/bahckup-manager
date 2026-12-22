@@ -132,6 +132,9 @@ impl App {
             SettingsField::Interval => {
                 if let Some(v) = super::input_helper::parse_duration(&val) {
                     self.config.global_settings.interval_seconds = v;
+                } else {
+                    self.show_toast(crate::i18n::get_locale(&self.config.global_settings.language).msg_invalid_interval);
+                    return false;
                 }
             }
             SettingsField::Retention => {
@@ -141,11 +144,15 @@ impl App {
                         return false;
                     }
                     self.config.global_settings.retention_limit = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::MaxConcurrentBackups => {
                 if let Ok(v) = val.parse::<usize>() {
                     self.config.global_settings.max_concurrent_backups = v.max(1);
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::DelayedBackups => {
@@ -217,11 +224,15 @@ impl App {
             SettingsField::VerifyIntervalHours => {
                 if let Ok(v) = val.parse::<u32>() {
                     self.config.global_settings.verify_interval_hours = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::IpcPort => {
                 if let Ok(v) = val.parse::<u16>() {
                     self.config.global_settings.ipc_port = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::SystemDataDir => {
@@ -254,12 +265,18 @@ impl App {
                     }
 
                     // Salva config atual antes de mudar o ponteiro
-                    let _ = self.config.save_merged();
+                    let result = self.config.save_merged();
+                    if !self.saved(result) {
+                        return false;
+                    }
 
                     // Atualiza boot.json para apontar para nova pasta
                     let mut boot = crate::system::BootConfig::load().unwrap_or(crate::system::BootConfig { config_path: None, log_path: None });
                     boot.config_path = Some(val);
-                    let _ = boot.save();
+                    let result = boot.save();
+                    if !self.saved(result) {
+                        return false;
+                    }
 
                     // H: reabre a conexão do banco na nova pasta de verdade. `init_db()`
                     // não fazia isso — a conexão SQLite é aberta uma única vez por
@@ -300,23 +317,36 @@ impl App {
             SettingsField::GFSDaily => {
                 if let Ok(v) = val.parse::<u32>() {
                     self.config.global_settings.gfs_config.keep_daily = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::GFSWeekly => {
                 if let Ok(v) = val.parse::<u32>() {
                     self.config.global_settings.gfs_config.keep_weekly = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             SettingsField::GFSMonthly => {
                 if let Ok(v) = val.parse::<u32>() {
                     self.config.global_settings.gfs_config.keep_monthly = v;
+                } else {
+                    return self.refuse_number(&val);
                 }
             }
             _ => {}
         }
-        let _ = self.config.save_merged();
+        let result = self.config.save_merged();
+        let saved = self.saved(result);
         self.clamp_settings_field();
-        true
+        saved
+    }
+
+    fn refuse_number(&mut self, value: &str) -> bool {
+        let locale = crate::i18n::get_locale(&self.config.global_settings.language);
+        self.show_toast(&locale.msg_invalid_number.replace("{}", value));
+        false
     }
 
     /// Alternar o modo de retenção ou o provedor de notificação muda quantos campos são
@@ -328,7 +358,8 @@ impl App {
         }
     }
 
-    pub fn apply_settings_toggle(&mut self, reverse: bool) {
+    /// Returns whether the change was saved; if not, the reason is in a toast.
+    pub fn apply_settings_toggle(&mut self, reverse: bool) -> bool {
         match self.current_settings_field() {
             SettingsField::DelayedBackups => self.config.global_settings.run_delayed_backups = !self.config.global_settings.run_delayed_backups,
             SettingsField::Language => self.config.global_settings.language = self.config.global_settings.language.toggle(),
@@ -375,11 +406,13 @@ impl App {
             SettingsField::RetentionMode => self.config.global_settings.retention_mode = if reverse { self.config.global_settings.retention_mode.prev() } else { self.config.global_settings.retention_mode.next() },
             SettingsField::DebugLog => self.config.global_settings.debug_log = !self.config.global_settings.debug_log,
             SettingsField::CheckUpdates => self.config.global_settings.check_updates = !self.config.global_settings.check_updates,
-            _ => return,
+            _ => return true,
         }
         // ←/→ salvava só em memória ("Atualizado temporariamente") e o daemon nunca via a
         // mudança; agora grava igual ao Enter.
-        let _ = self.config.save_merged();
+        let result = self.config.save_merged();
+        let saved = self.saved(result);
         self.clamp_settings_field();
+        saved
     }
 }

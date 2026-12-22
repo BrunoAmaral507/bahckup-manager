@@ -25,6 +25,12 @@ Correções de perda de dados. Atualize o quanto antes.
 - Trocar a conta do Google Drive, ou o usuário do FTP ou SFTP, envia tudo para o lugar novo. Antes, a tarefa podia responder "nenhuma alteração".
 - **Dois computadores na mesma pasta da nuvem:** a limpeza de blocos espera o envio do outro terminar. Atualize todos eles, porque a 1.0.1 não avisa que está enviando.
 - Tarefa com ponto no nome (`site.com`) em zip não grava mais sempre no mesmo arquivo. O formulário recusa nome repetido, retenção 0 e expressão cron inválida, e aceita o cron comum de 5 campos (`0 3 * * *`).
+- **O programa não diz mais "salvo" quando a gravação falhou.** O aviso mostra o motivo, e o formulário continua aberto. Número ou intervalo inválido também não é mais trocado em silêncio.
+- Quando uma restauração falha, o motivo e os arquivos que faltaram ficam na tela até você fechar.
+- **Marcar todos e excluir** só atingem as tarefas que a busca mostra, e a confirmação lista os nomes. Antes, buscar "teste", marcar tudo e excluir apagava todas as tarefas.
+- Editar uma tarefa pausada não a reativa mais, nem dispara um backup na hora. `r` numa tarefa pausada explica por que ela não roda.
+- **Intervalo:** de 10 segundos a 10 anos. O valor 0 rodava sem parar, e um número gigante derrubava o programa.
+- O serviço percebe toda mudança feita na interface, e um backup grande não atrasa mais as outras tarefas. No Linux, fechar o terminal não encerra o serviço iniciado pela interface.
 - Se o `config.json` não puder ser lido, o programa avisa em vez de apagar todas as tarefas.
 - **FTP:** contas que não começam em `/` restauram o que enviaram, e pastas aninhadas funcionam no modo Blocos.
 - **Google Drive:** envios de mais de uma hora não falham mais. **S3:** arquivos acima de 78 GB são aceitos.

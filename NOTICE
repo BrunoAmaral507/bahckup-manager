@@ -32,8 +32,6 @@ fs_extra (MIT)
     https://github.com/webdesus/fs_extra
 globset (Unlicense OR MIT)
     https://github.com/BurntSushi/ripgrep/tree/master/crates/globset
-notify (CC0-1.0)
-    https://github.com/notify-rs/notify.git
 opendal (Apache-2.0)
     https://github.com/apache/opendal
 rand (MIT OR Apache-2.0)

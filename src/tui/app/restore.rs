@@ -10,8 +10,6 @@ use crate::backup::restore::SnapshotKind;
 /// chegava a aparecer, porque nenhum quadro era desenhado enquanto ele estava ligado.
 pub struct RestoreDone {
     pub snapshot_name: String,
-    /// `true` quando veio do navegador de arquivos (restauração de itens escolhidos).
-    pub selective: bool,
     /// `Ok(Some(bytes))` na restauração seletiva, `Ok(None)` na restauração inteira.
     pub result: Result<Option<u64>, String>,
 }
@@ -19,18 +17,19 @@ pub struct RestoreDone {
 impl App {
     /// Dispara uma restauração numa thread separada. As mensagens de progresso chegam por
     /// `restore_log_rx` e o resultado final por `restore_done_rx`, drenados a cada quadro.
-    pub fn spawn_restore<F>(&mut self, snapshot_name: String, selective: bool, work: F)
+    pub fn spawn_restore<F>(&mut self, snapshot_name: String, work: F)
     where
         F: FnOnce(&tokio::sync::mpsc::UnboundedSender<String>) -> Result<Option<u64>, String>
             + Send
             + 'static,
     {
         self.restore.running = true;
+        self.restore.first_log = self.logs.len();
         let log_tx = self.restore_log_tx.clone();
         let done_tx = self.restore_done_tx.clone();
         std::thread::spawn(move || {
             let result = work(&log_tx);
-            let _ = done_tx.send(RestoreDone { snapshot_name, selective, result });
+            let _ = done_tx.send(RestoreDone { snapshot_name, result });
         });
     }
 

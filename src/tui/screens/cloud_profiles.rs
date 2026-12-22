@@ -272,8 +272,10 @@ pub fn handle_cloud_profile_form_keys(app: &mut App, key: KeyEvent, edit_index: 
                 None => app.config.cloud_profiles.push(profile),
             }
 
-            let _ = app.config.save_merged();
-            app.screen = Screen::CloudProfiles;
+            let result = app.config.save_merged();
+            if app.saved(result) {
+                app.screen = Screen::CloudProfiles;
+            }
         }
         KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) && app.profile_form.provider == crate::models::CloudProvider::GoogleDrive => {
             if app.profile_form.access_key.is_empty() || app.profile_form.secret_key.is_empty() {
