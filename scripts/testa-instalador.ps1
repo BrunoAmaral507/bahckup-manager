@@ -15,7 +15,7 @@ function Assert-That([string]$oQue, [bool]$ok) {
 
 # An ordinary account, as another person using the same computer.
 $senha = 'Tb1!' + [guid]::NewGuid().ToString('N').Substring(0, 12)
-net user outra $senha /add | Out-Null
+net user outra $senha /add /y | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'could not create the account' }
 $cred = [pscredential]::new("$env:COMPUTERNAME\outra", (ConvertTo-SecureString $senha -AsPlainText -Force))
 
