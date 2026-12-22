@@ -2,7 +2,7 @@
 
 **Português** · [English](CHANGELOG.en.md)
 
-## Não publicado
+## 1.1.0 — 2026-12
 
 Correções de perda de dados. Atualize o quanto antes.
 

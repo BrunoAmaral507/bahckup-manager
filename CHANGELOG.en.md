@@ -2,7 +2,7 @@
 
 [Português](CHANGELOG.md) · **English**
 
-## Unreleased
+## 1.1.0 — 2026-12
 
 Data loss fixes. Update as soon as you can.
 
