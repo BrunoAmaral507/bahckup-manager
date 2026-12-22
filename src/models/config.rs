@@ -487,6 +487,28 @@ fn default_enable_notifications() -> bool { true }
 fn default_use_global_cloud_folder() -> bool { true }
 fn default_use_global_upload_mode() -> bool { true }
 
+/// Accepts the usual 5-field cron (`0 3 * * 1` = Mondays at 03:00) and the `cron` crate format
+/// with seconds first. The crate counts weekdays from Sunday = 1 while the usual cron has
+/// Sunday = 0 or 7, so in the 5-field form the weekday numbers become names.
+pub fn parse_cron(expression: &str) -> Option<cron::Schedule> {
+    use std::str::FromStr;
+    let fields: Vec<&str> = expression.split_whitespace().collect();
+    if fields.len() != 5 {
+        return cron::Schedule::from_str(expression).ok();
+    }
+    const DAYS: [&str; 8] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+    let day = |d: &str| d.parse::<usize>().ok().and_then(|n| DAYS.get(n).copied()).unwrap_or(d).to_string();
+    let weekdays: Vec<String> = fields[4]
+        .split(',')
+        .map(|part| {
+            let (range, step) = part.split_once('/').map_or((part, None), |(r, s)| (r, Some(s)));
+            let range = range.split('-').map(day).collect::<Vec<_>>().join("-");
+            step.map_or(range.clone(), |s| format!("{}/{}", range, s))
+        })
+        .collect();
+    cron::Schedule::from_str(&format!("0 {} {}", fields[..4].join(" "), weekdays.join(","))).ok()
+}
+
 impl JobConfig {
     pub fn update_next_time(&mut self, base_time: chrono::DateTime<chrono::Utc>, global_interval: u64, global_tz: &str) {
         self.next_backup_time = match self.schedule_mode {
@@ -495,11 +517,9 @@ impl JobConfig {
                 Some(base_time + chrono::Duration::seconds(interval as i64))
             }
             ScheduleMode::Cron => {
-                use std::str::FromStr;
                 // `after(base_time)`, nao `upcoming()`: o segundo parte sempre do relogio
                 // do sistema e fazia o `base_time` recebido ser ignorado em silencio.
-                cron::Schedule::from_str(&self.cron_expression)
-                    .ok()
+                parse_cron(&self.cron_expression)
                     .and_then(|schedule| {
                         if global_tz.eq_ignore_ascii_case("UTC") {
                             schedule.after(&base_time).next()
@@ -517,7 +537,9 @@ impl JobConfig {
 
 static SECRETS_CACHE: std::sync::OnceLock<crate::secrets::DekCache> = std::sync::OnceLock::new();
 
-fn secrets_cache() -> &'static crate::secrets::DekCache {
+/// The process-wide key cache. Anything that changes the key must go through it: a throwaway
+/// cache leaves the old key here, and the next save encrypts `secrets.dat` with it.
+pub fn secrets_cache() -> &'static crate::secrets::DekCache {
     SECRETS_CACHE.get_or_init(crate::secrets::DekCache::new)
 }
 
@@ -569,6 +591,20 @@ fn lock_config_shared() -> std::io::Result<ConfigLock> {
 impl AppConfig {
     pub fn get_config_path() -> std::path::PathBuf {
         crate::system::get_data_dir().join("config.json")
+    }
+
+    /// Loads the config, writing `default` only on the first run. Any other failure (file in
+    /// use, damaged, written by a newer version) is an error: saving the default over it would
+    /// erase every job.
+    pub fn load_or_create(default: impl FnOnce() -> Self) -> Result<Self, Box<dyn std::error::Error>> {
+        if !matches!(Self::get_config_path().try_exists(), Ok(false)) {
+            return Self::load();
+        }
+        let config = default();
+        if let Err(e) = config.save() {
+            eprintln!("Erro ao salvar configuração inicial: {}", e);
+        }
+        Ok(config)
     }
 
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
@@ -889,6 +925,28 @@ mod tests {
             job.next_backup_time.unwrap().to_rfc3339(),
             "2030-01-01T11:00:00+00:00"
         );
+    }
+
+    #[test]
+    fn five_field_cron_follows_the_usual_format() {
+        use chrono::{Datelike, TimeZone, Timelike, Weekday::*};
+        let from = chrono::Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap(); // a Sunday
+        let days = |expr: &str| -> Vec<chrono::Weekday> {
+            parse_cron(expr).unwrap().after(&from).take(7).map(|t| {
+                assert_eq!((t.hour(), t.minute(), t.second()), (3, 0, 0), "{}", expr);
+                t.weekday()
+            }).collect()
+        };
+        assert_eq!(days("0 3 * * *"), [Mon, Tue, Wed, Thu, Fri, Sat, Sun]);
+        assert_eq!(days("0 3 * * 1-5"), [Mon, Tue, Wed, Thu, Fri, Mon, Tue]);
+        assert_eq!(days("0 3 * * 0")[0], Sun);
+        assert_eq!(days("0 3 * * 7")[0], Sun);
+        assert_eq!(days("0 3 * * 1,3")[..3], [Mon, Wed, Mon]);
+        assert_eq!(days("0 3 * * sat")[0], Sat);
+        // With seconds, the numbers keep the crate's meaning: existing jobs do not change.
+        assert_eq!(days("0 0 3 * * 2")[0], Mon);
+        assert!(parse_cron("0 3 * *").is_none());
+        assert!(parse_cron("0 3 * * 9").is_none());
     }
 
     #[test]

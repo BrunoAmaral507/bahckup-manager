@@ -58,7 +58,9 @@ Name: "{group}\Desinstalar Bahckup Manager"; Filename: "{uninstallexe}"
 ; A permissao de escrita vai so para esta subpasta, onde ficam config.json, secrets.dat e
 ; history.db. Assim o usuario tem tudo num lugar so, a TUI (que roda sem elevacao) grava, e
 ; ninguem substitui o executavel. O programa nao carrega nada de dentro de data\.
-Name: "{app}\data"; Permissions: users-modify
+; Who may write there is set by ProtegerPastas in [Code]: the daemon runs as SYSTEM and obeys
+; config.json, so any account that edits it could make SYSTEM copy protected folders.
+Name: "{app}\data"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -350,6 +352,54 @@ begin
        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+function Icacls(Params: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{sys}\icacls.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+            and (ResultCode = 0);
+end;
+
+{ Leaves the program folder writable only by SYSTEM and administrators, and the data folder
+  also by the account that uses the program. SIDs because group names change with the language
+  of Windows: S-1-5-18 SYSTEM, S-1-5-32-544 Administrators, S-1-5-32-545 Users. }
+procedure ProtegerPastas();
+var
+  App, Dados, Conta, Donos: String;
+begin
+  App := ExpandConstant('{app}');
+  Dados := App + '\data';
+  Donos := ' /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F';
+
+  RevogarEscritaDoGrupoUsers();
+
+  { Outside Program Files the folder inherits write access for everyone from the disk root. }
+  if Pos(Lowercase(ExpandConstant('{autopf}\')), Lowercase(App + '\')) <> 1 then
+  begin
+    Icacls('"' + App + '" /setowner *S-1-5-32-544');
+    Icacls('"' + App + '"' + Donos + ' *S-1-5-32-545:(OI)(CI)RX');
+    Icacls('"' + App + '\bahman.exe" /setowner *S-1-5-32-544');
+    Icacls('"' + App + '\bahman.exe" /reset');
+  end;
+
+  Conta := UsuarioDaSessao();
+  if Conta = '' then
+    Conta := GetUserNameString();
+
+  { The owner of a file can always change its permissions, so files that another account
+    created go to Administrators. /L: do not follow links that someone left there. }
+  Icacls('"' + Dados + '" /setowner *S-1-5-32-544 /T /C /L');
+  Icacls('"' + Dados + '" /reset /T /C /L');
+  if not Icacls('"' + Dados + '"' + Donos + ' "' + Conta + ':(OI)(CI)M"') then
+  begin
+    { Without this the program could not save anything. }
+    Icacls('"' + Dados + '" /grant *S-1-5-32-545:(OI)(CI)M');
+    MsgBox('Não foi possível reservar a pasta de dados para ' + Conta + '.'
+      + #13#10 + #13#10 + 'O programa funciona, mas qualquer usuário desta máquina pode mudar'
+      + #13#10 + 'as tarefas de backup. Instale de novo com ' + Conta + ' conectado.', mbError, MB_OK);
+  end;
+end;
+
 procedure ConfigurarTarefaDoDaemon();
 var
   Alvo, Login, Comum, Params: String;
@@ -419,7 +469,7 @@ begin
   begin
     { Ordem importa: so da para revogar a escrita depois que os dados sairam de la. }
     if MigrarDadosParaSubpasta() then
-      RevogarEscritaDoGrupoUsers()
+      ProtegerPastas()
     else
       MsgBox('Não foi possível mover a configuração para a subpasta "data".'
         + #13#10 + #13#10 + 'A instalação funciona, mas a pasta do programa continua gravável'

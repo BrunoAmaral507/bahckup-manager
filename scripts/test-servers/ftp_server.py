@@ -18,7 +18,20 @@ os.makedirs(ROOT, exist_ok=True)
 authorizer = DummyAuthorizer()
 authorizer.add_user(USER, PASSWORD, ROOT, perm="elradfmwMT")
 
-handler = FTPHandler
+# Este login comeca em /casa/bahman, e nao em /, como na maioria das hospedagens.
+USER_CASA = "bahman-casa"
+CASA = "/casa/bahman"
+os.makedirs(ROOT + CASA, exist_ok=True)
+authorizer.add_user(USER_CASA, PASSWORD, ROOT, perm="elradfmwMT")
+
+
+class Handler(FTPHandler):
+    def on_login(self, username):
+        if username == USER_CASA:
+            self.fs.cwd = CASA
+
+
+handler = Handler
 handler.authorizer = authorizer
 handler.passive_ports = range(30000, 31000)
 handler.masquerade_address = "127.0.0.1"

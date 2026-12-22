@@ -15,4 +15,5 @@ Pronto quando:
 
 Ideias, sem data nem compromisso:
 
+- **Limpar backups incrementais antigos.** Hoje a retenção pula esse modo, porque cada backup depende dos anteriores. Pronto quando a tarefa fizer uma cópia completa de tempos em tempos e a retenção apagar só o que veio antes dela.
 - **Cifrar os modos Completo e Incremental.** Pronto quando um backup desses modos só abrir com a senha e os antigos continuarem restaurando.

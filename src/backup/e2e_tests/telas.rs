@@ -293,8 +293,9 @@ fn painel_excluir_varios_exige_duas_confirmacoes() {
 
 /// Registra `n` execuções do job no histórico e devolve o App já na tela de logs.
 fn app_com_logs(gs: &crate::models::GlobalSettings, job_id: &str) -> App {
-    // O `history.db` sobrevive entre rodadas do `cargo test`: a marca tem de ser única,
-    // senão o filtro casa também com os registros da execução anterior.
+    // Every test in this process shares one in-memory history, and the screen shows at most 100
+    // rows: past that, deleting one brings in another and the count does not change.
+    crate::database::clear_all_logs().unwrap();
     crate::database::log_execution(job_id, "SUCCESS", Some(&format!("ok-{}", job_id))).unwrap();
     crate::database::log_execution(job_id, "ERROR", Some(&format!("disco-cheio-{}", job_id))).unwrap();
     crate::database::log_execution(job_id, "SUCCESS", Some(&format!("ok2-{}", job_id))).unwrap();
@@ -987,6 +988,63 @@ fn formulario_de_job_ctrl_g_devolve_o_campo_ao_global() {
     assert!(app.job.data.use_global_dest, "o campo tem de voltar a seguir o global");
 }
 
+/// What would silently break a job is refused on save, and the form stays open.
+#[test]
+fn the_job_form_refuses_what_would_break_the_job() {
+    let _db = db_lock();
+    let w = workdir();
+    let gs = global_settings(&w.path().join("destino"));
+    let jobs = tres_jobs(w.path(), &gs);
+    let taken = jobs[0].name.to_uppercase();
+    let locale = crate::i18n::get_locale(&gs.language);
+
+    let attempt = |edit: &dyn Fn(&mut crate::tui::app::state::JobFormData)| {
+        let mut app = app_com(jobs.clone(), &gs);
+        app.screen = Screen::AddJob;
+        app.job.data = crate::tui::app::JobFormData::from_job(&jobs[1]);
+        app.job.data.name = "Livre".into();
+        edit(&mut app.job.data);
+        form_job(&mut app, KeyCode::F(2), None);
+        assert_eq!(app.screen, Screen::AddJob, "the form must stay open");
+        assert_eq!(app.config.jobs.len(), jobs.len());
+        app.toast.clone().expect("the reason must be shown").0
+    };
+    assert_eq!(attempt(&|d| d.name = taken.clone()), locale.msg_duplicate_job_name);
+    assert_eq!(attempt(&|d| {
+        d.schedule_mode = crate::models::ScheduleMode::Cron;
+        d.cron_expression = "0 3 * *".into();
+    }), locale.msg_invalid_cron);
+    assert_eq!(attempt(&|d| {
+        d.use_global_limit = false;
+        d.retention_limit = "0".into();
+    }), locale.msg_retention_zero);
+}
+
+/// A config.json that cannot be read holds every job of the user: it must never be replaced by
+/// the default one.
+#[test]
+#[ignore]
+fn an_unreadable_config_is_not_replaced_by_the_default() {
+    let Some(dir) = isolated_data_dir_or_skip("unreadable_config") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let w = workdir();
+    let default = || AppConfig {
+        global_settings: global_settings(&w.path().join("destino")),
+        cloud_profiles: vec![],
+        jobs: vec![],
+        secrets_needs_unlock: false,
+    };
+    let path = AppConfig::get_config_path();
+    std::fs::write(&path, b"{ \"jobs\": [ cortado").unwrap();
+    assert!(AppConfig::load_or_create(default).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"{ \"jobs\": [ cortado");
+
+    std::fs::remove_file(&path).unwrap();
+    AppConfig::load_or_create(default).unwrap();
+    assert!(path.exists(), "the first run still creates the file");
+}
+
 /// Mesma ideia de `ir_ate_config`, para o formulário de job.
 fn ir_ate_job(app: &mut App, alvo: crate::tui::app::state::JobField) -> bool {
     for _ in 0..app.job_field_count() {
@@ -1094,6 +1152,90 @@ fn senha_de_recuperacao_definida_destrava_os_segredos() {
     popup_destravar(&mut app, KeyCode::Enter);
     assert_ne!(app.screen, Screen::UnlockSecrets, "a senha certa tem de passar da tela");
     assert!(app.unlock_secrets.error.is_none());
+}
+
+/// Setting the passphrase changes the key. A process that starts later must still open the
+/// secrets, with the saved key and with the passphrase.
+#[test]
+#[ignore]
+fn secrets_survive_a_new_recovery_passphrase_and_a_restart() {
+    let Some(dir) = isolated_data_dir_or_skip("secrets_survive_new_passphrase") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let _db = db_lock();
+    let w = workdir();
+    let mut gs = global_settings(&w.path().join("destino"));
+    gs.encryption_key = "chave-de-backup".into();
+    let mut app = app_salvo(vec![], &gs);
+    // The process already uses the old key, as in a session that just loaded the config.
+    assert_eq!(do_disco().global_settings.encryption_key, "chave-de-backup");
+
+    app.screen = Screen::SetRecoveryPassphrase;
+    for _ in 0..2 {
+        digitar_senha(&mut app, "frase-nova-123", popup_senha);
+        popup_senha(&mut app, KeyCode::Enter);
+    }
+    assert_eq!(app.screen, Screen::Settings);
+
+    let mut restarted = crate::secrets::strip_for_write(&app.config);
+    crate::secrets::inject(&mut restarted, &dir, &crate::secrets::DekCache::new());
+    assert_eq!(restarted.global_settings.encryption_key, "chave-de-backup");
+
+    let mut other_pc = crate::secrets::strip_for_write(&app.config);
+    crate::secrets::unlock_with_passphrase(&mut other_pc, &dir, &crate::secrets::DekCache::new(), "frase-nova-123").unwrap();
+    assert_eq!(other_pc.global_settings.encryption_key, "chave-de-backup");
+}
+
+/// Enter, Enter on a text field opens the editor and confirms it untouched: nothing changes.
+#[test]
+#[ignore]
+fn opening_and_confirming_a_settings_field_changes_nothing() {
+    let Some(dir) = isolated_data_dir_or_skip("settings_enter_enter") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let _db = db_lock();
+    let w = workdir();
+    let empty = global_settings(&w.path().join("destino"));
+    let mut filled = empty.clone();
+    filled.encryption_key = "uma-chave-com-mais-de-16-letras".into();
+    filled.verify_interval_hours = 24;
+    filled.notifications.webhook_url = "https://example.com/hook".into();
+    filled.notifications.telegram_bot_token = "123456789:token-bem-longo".into();
+    filled.notifications.telegram_chat_id = "987".into();
+
+    let mut edited = 0;
+    for base in [empty, filled] {
+        for provider in [
+            crate::models::NotificationProvider::Webhook,
+            crate::models::NotificationProvider::Telegram,
+        ] {
+            let mut gs = base.clone();
+            gs.notifications.provider = provider;
+            let mut app = app_salvo(vec![], &gs);
+            app.screen = Screen::Settings;
+            let before = serde_json::to_string(&app.config.global_settings).unwrap();
+            for field in 0..app.settings_field_count() {
+                // Toggles act on the first Enter; only text fields open the editor.
+                let mut probe = app_com(vec![], &gs);
+                probe.settings.field = field;
+                if !abre_editor(&probe.current_settings_field()) { continue; }
+                app.settings.field = field;
+                config_tecla(&mut app, KeyCode::Enter);
+                assert!(app.settings.editing, "{:?}", app.current_settings_field());
+                config_tecla(&mut app, KeyCode::Enter);
+                edited += 1;
+                assert_eq!(serde_json::to_string(&app.config.global_settings).unwrap(), before, "{:?}", app.current_settings_field());
+            }
+        }
+    }
+    assert!(edited > 30, "only {} fields were exercised", edited);
+}
+
+fn abre_editor(f: &crate::tui::app::state::SettingsField) -> bool {
+    use crate::tui::app::state::SettingsField::*;
+    matches!(f, Destination | Interval | Retention | MaxConcurrentBackups | Timezone | CloudFolderName | EncryptionKey
+        | NotifWebhookUrl | NotifTelegramToken | NotifTelegramChatId | VerifyIntervalHours | SystemDataDir | IpcPort
+        | GFSDaily | GFSWeekly | GFSMonthly)
 }
 
 #[test]

@@ -20,9 +20,11 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
         match code {
             KeyCode::Enter => {
                 let chave_antiga = app.config.global_settings.encryption_key.clone();
-                app.apply_settings_input();
+                let saved = app.apply_settings_input();
                 app.settings.editing = false;
-                app.show_toast(locale.msg_save_success);
+                if saved {
+                    app.show_toast(locale.msg_save_success);
+                }
                 let chave_nova = app.config.global_settings.encryption_key.clone();
                 app.avisar_troca_de_senha(&chave_antiga, &chave_nova);
             }
@@ -72,15 +74,17 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
                     }
                 } else {
                     match app.current_settings_field() {
-                        SettingsField::DelayedBackups => app.apply_settings_input(),
-                        SettingsField::Language => app.apply_settings_input(),
-                        SettingsField::UseVss => app.apply_settings_input(),
-                        SettingsField::LowPriority => app.apply_settings_input(),
-                        SettingsField::EnableCompression => app.apply_settings_input(),
-                        SettingsField::DebugLog => app.apply_settings_input(),
-                        SettingsField::CheckUpdates => app.apply_settings_input(),
-                        SettingsField::UploadMode => app.apply_settings_input(),
-                        SettingsField::RetentionMode => app.apply_settings_input(),
+                        SettingsField::DelayedBackups |
+                        SettingsField::Language |
+                        SettingsField::UseVss |
+                        SettingsField::LowPriority |
+                        SettingsField::EnableCompression |
+                        SettingsField::DebugLog |
+                        SettingsField::CheckUpdates |
+                        SettingsField::UploadMode |
+                        SettingsField::RetentionMode |
+                        SettingsField::NotifOnSuccess |
+                        SettingsField::NotifOnError => { app.apply_settings_input(); }
                         SettingsField::GlobalCloudProfile => {
                             app.apply_settings_input();
                         }
@@ -97,7 +101,6 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
                             let max = app.settings_field_count().saturating_sub(1);
                             if app.settings.field > max { app.settings.field = max; }
                         }
-                        SettingsField::NotifOnSuccess | SettingsField::NotifOnError => app.apply_settings_input(),
                         _ => {
                             app.settings.input = app.get_settings_field_value();
                             app.cursor_pos = app.settings.input.chars().count();

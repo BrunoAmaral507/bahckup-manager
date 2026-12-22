@@ -1,10 +1,9 @@
 use std::path::Path;
-use std::sync::Arc;
 use crate::models::{CloudSettings, CloudProvider};
-use russh::client;
 use russh_sftp::client::SftpSession;
 use tokio::io::AsyncWriteExt;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
+use crate::backup::utils::{finish_part, part_path};
 
 pub async fn download_from_cloud(
     cloud: &CloudSettings,
@@ -23,30 +22,13 @@ pub async fn download_from_cloud(
     } else {
         match cloud.provider {
             CloudProvider::Sftp => {
-                let config = Arc::new(client::Config::default());
-                let sh = super::sftp::SftpClientHandler { host: cloud.host.clone() };
-                let endpoint = if cloud.port > 0 { format!("{}:{}", cloud.host, cloud.port) } else { format!("{}:22", cloud.host) };
-                
-                let connect_future = client::connect(config, endpoint, sh);
-                let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
-                    Ok(Ok(s)) => s,
-                    Ok(Err(e)) => return Err(format!("Falha na conexão SFTP: {}", e)),
-                    Err(_) => return Err("Timeout ao conectar ao servidor SFTP (30s)".to_string()),
-                };
-                
-                if !session.authenticate_password(&cloud.access_key, &cloud.secret_key).await.map_err(|e| e.to_string())?.success() {
-                    return Err("Falha na autenticação SFTP".to_string());
-                }
-                
-                let channel = session.channel_open_session().await.map_err(|e| e.to_string())?;
-                channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-                let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())?;
+                let sftp = crate::backup::cloud::sftp::connect(cloud).await?;
                 
                 tokio::fs::create_dir_all(local_dest).await.map_err(|e| e.to_string())?;
                 download_folder_sftp(&sftp, remote_path.to_string(), local_dest).await
             }
             _ => {
-                let op = super::opendal::setup_opendal(cloud)?;
+                let op = super::opendal::setup_opendal(cloud).await?;
                 tokio::fs::create_dir_all(local_dest).await.map_err(|e| e.to_string())?;
                 download_folder_opendal(&op, remote_path, local_dest).await
             }
@@ -94,7 +76,7 @@ pub async fn download_blocks(
 
     let op = match cloud.provider {
         CloudProvider::Sftp => None,
-        _ => Some(super::opendal::setup_opendal(cloud)?),
+        _ => Some(super::opendal::setup_opendal(cloud).await?),
     };
 
     let mut failed = Vec::new();
@@ -145,8 +127,23 @@ async fn download_file_opendal(
     remote_path: &str,
     local_dest: &Path,
 ) -> Result<(), String> {
-    let op = super::opendal::setup_opendal(cloud)?;
+    let op = super::opendal::setup_opendal(cloud).await?;
     copiar_para_disco(&op, remote_path, local_dest).await
+}
+
+/// Downloads one SFTP file. An existing `local_dest` is only replaced by a complete download.
+async fn sftp_to_disk(sftp: &SftpSession, remote_path: &str, local_dest: &Path) -> Result<(), String> {
+    let part = part_path(local_dest);
+    let written = async {
+        let mut file = sftp.open(remote_path).await.map_err(|e| format!("Erro SFTP open: {}", e))?;
+        let mut local_file = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+        tokio::io::copy(&mut file, &mut local_file).await.map_err(|e| format!("Erro ao copiar arquivo SFTP: {}", e))?;
+        // H: o `File` do tokio tem buffer interno; sem flush o fim do arquivo podia ficar de
+        // fora.
+        local_file.flush().await.map_err(|e| e.to_string())
+    }
+    .await;
+    finish_part(&part, local_dest, written)
 }
 
 /// Baixa `remote_path` para `local_dest` em streaming. O tamanho vem antes: pedir o
@@ -156,15 +153,19 @@ async fn copiar_para_disco(op: &opendal::Operator, remote_path: &str, local_dest
     let tamanho = op.stat(remote_path).await
         .map_err(|e| format!("Erro ao consultar {}: {}", remote_path, e))?
         .content_length();
-    let mut local_file = tokio::fs::File::create(local_dest).await.map_err(|e| e.to_string())?;
-    if tamanho > 0 {
-        let reader = op.reader(remote_path).await.map_err(|e| format!("Erro reader para {}: {}", remote_path, e))?;
-        let futures_reader = reader.into_futures_async_read(0..tamanho).await.map_err(|e| format!("Erro OpenDAL async read: {}", e))?;
-        let mut compat_reader = futures_reader.compat();
-        tokio::io::copy(&mut compat_reader, &mut local_file).await.map_err(|e| format!("Erro ao salvar arquivo local: {}", e))?;
+    let part = part_path(local_dest);
+    let written = async {
+        let mut local_file = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+        if tamanho > 0 {
+            let reader = op.reader(remote_path).await.map_err(|e| format!("Erro reader para {}: {}", remote_path, e))?;
+            let futures_reader = reader.into_futures_async_read(0..tamanho).await.map_err(|e| format!("Erro OpenDAL async read: {}", e))?;
+            let mut compat_reader = futures_reader.compat();
+            tokio::io::copy(&mut compat_reader, &mut local_file).await.map_err(|e| format!("Erro ao salvar arquivo local: {}", e))?;
+        }
+        local_file.flush().await.map_err(|e| e.to_string())
     }
-    local_file.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
+    .await;
+    finish_part(&part, local_dest, written)
 }
 
 async fn download_file_sftp(
@@ -172,33 +173,9 @@ async fn download_file_sftp(
     remote_path: &str,
     local_dest: &Path,
 ) -> Result<(), String> {
-    let config = Arc::new(client::Config::default());
-    let sh = super::sftp::SftpClientHandler { host: cloud.host.clone() };
-    let endpoint = if cloud.port > 0 { format!("{}:{}", cloud.host, cloud.port) } else { format!("{}:22", cloud.host) };
+    let sftp = crate::backup::cloud::sftp::connect(cloud).await?;
     
-    let connect_future = client::connect(config, endpoint, sh);
-    let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("Falha na conexão SFTP: {}", e)),
-        Err(_) => return Err("Timeout ao conectar ao servidor SFTP (30s)".to_string()),
-    };
-    
-    if !session.authenticate_password(&cloud.access_key, &cloud.secret_key).await.map_err(|e| e.to_string())?.success() {
-        return Err("Falha na autenticação SFTP".to_string());
-    }
-    
-    let channel = session.channel_open_session().await.map_err(|e| e.to_string())?;
-    channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())?;
-    
-    let mut file = sftp.open(remote_path).await.map_err(|e| format!("Erro SFTP open: {}", e))?;
-    let mut local_file = tokio::fs::File::create(local_dest).await.map_err(|e| e.to_string())?;
-    
-    tokio::io::copy(&mut file, &mut local_file).await.map_err(|e| format!("Erro ao copiar arquivo SFTP: {}", e))?;
-    // H: o `File` do tokio tem buffer interno; sem flush o fim do arquivo podia ficar de
-    // fora. As versões OpenDAL logo acima já faziam isso; as SFTP, não.
-    local_file.flush().await.map_err(|e| e.to_string())?;
-    Ok(())
+    sftp_to_disk(&sftp, remote_path, local_dest).await
 }
 
 async fn download_folder_opendal(
@@ -289,10 +266,7 @@ fn download_folder_sftp<'a>(
                     tokio::fs::create_dir_all(parent).await.map_err(|e| e.to_string())?;
                 }
                 
-                let mut file = sftp.open(&child_remote_path).await.map_err(|e| format!("Erro SFTP open: {}", e))?;
-                let mut local_file = tokio::fs::File::create(&local_file_path).await.map_err(|e| e.to_string())?;
-                tokio::io::copy(&mut file, &mut local_file).await.map_err(|e| e.to_string())?;
-                local_file.flush().await.map_err(|e| e.to_string())?;
+                sftp_to_disk(sftp, &child_remote_path, &local_file_path).await?;
             }
         }
         Ok(())

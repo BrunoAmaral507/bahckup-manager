@@ -51,8 +51,8 @@ Cada tarefa tem uma origem, um destino, um agendamento e um modo:
 - **Envio direto para a nuvem** ou com cópia local antes.
 - **Arquivos em uso** copiados por Shadow Copy (VSS), só no Windows.
 - **Compressão** ZSTD no modo Blocos e **criptografia** AES-256-GCM com Argon2id.
-- **Retenção** por quantidade ou GFS (diária, semanal e mensal), no disco e na nuvem.
-- **Agendamento** por intervalo ou expressão cron.
+- **Retenção** por quantidade ou GFS (diária, semanal e mensal), no disco e na nuvem. O modo Incremental guarda tudo.
+- **Agendamento** por intervalo ou expressão cron (`0 3 * * *`).
 - **Restauração** completa ou de arquivos escolhidos, simulação e verificação de integridade.
 - **Notificações** por Telegram e webhook JSON.
 - **Atualização com confirmação:** o painel avisa quando sai versão nova, e a tecla `U` baixa e confere o instalador. Nada é baixado sem você aceitar, e o aviso pode ser desligado em Configurações.

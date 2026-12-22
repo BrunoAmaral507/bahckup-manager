@@ -321,10 +321,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 2. Carregar Configurações (ou criar padrão se não existir)
-    let config = match AppConfig::load() {
-        Ok(c) => c,
-        Err(_) => {
-            let default_config = AppConfig {
+    let mut logged = false;
+    let config = loop {
+        let loaded = AppConfig::load_or_create(|| {
+            AppConfig {
                 global_settings: GlobalSettings {
                     destination: crate::system::destino_padrao(),
                     interval_seconds: 3600,
@@ -352,15 +352,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cloud_profiles: vec![],
                 jobs: vec![],
                 secrets_needs_unlock: false,
-            };
-
-            // Salva o padrão para as próximas execuções
-            if let Err(e) = default_config.save() {
-                eprintln!("Erro ao salvar configuração inicial: {}", e);
             }
-
-            default_config
+        });
+        let e = match loaded {
+            Ok(c) => break c,
+            Err(e) => e.to_string(),
+        };
+        if !is_daemon {
+            let path = AppConfig::get_config_path();
+            return Err(format!("Não foi possível ler {:?} / Could not read it: {}", path, e).into());
         }
+        // A synced folder or an antivirus may hold the file at boot: keep trying, because a
+        // daemon that quits makes no backups.
+        if !logged {
+            crate::system::log_startup_failure("config_load", &e);
+            logged = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     };
     // Migra segredos em texto puro (versões anteriores a essa funcionalidade) para
     // secrets.dat/secrets.key na primeira execução — é um no-op depois disso.

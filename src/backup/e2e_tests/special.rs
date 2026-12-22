@@ -206,7 +206,7 @@ async fn e2e_vss_locked_file() {
 /// são os de `scripts/test-servers`: descartáveis, só em 127.0.0.1.
 fn perfis_locais() -> Vec<CloudProfile> {
     use crate::models::CloudProvider;
-    [("FTP Local", CloudProvider::Ftp, 2121), ("SFTP Local", CloudProvider::Sftp, 2222), ("S3 Local", CloudProvider::S3, 0)]
+    [("FTP Local", CloudProvider::Ftp, 2121), ("FTP Subpasta", CloudProvider::Ftp, 2121), ("SFTP Local", CloudProvider::Sftp, 2222), ("S3 Local", CloudProvider::S3, 0)]
         .into_iter()
         .map(|(nome, provider, port)| {
             // CloudSettings implementa Drop, então sem `..Default::default()`.
@@ -218,7 +218,8 @@ fn perfis_locais() -> Vec<CloudProfile> {
             s.bucket = "bahman-teste".to_string();
             s.region = "us-east-1".to_string();
             s.endpoint = "http://127.0.0.1:5555".to_string();
-            s.access_key = "bahman".to_string();
+            // This login starts in /casa/bahman instead of /.
+            s.access_key = if nome == "FTP Subpasta" { "bahman-casa" } else { "bahman" }.to_string();
             s.secret_key = "senha-teste".to_string();
             CloudProfile { id: nome.replace(' ', "-"), name: nome.to_string(), settings: s }
         })
@@ -283,11 +284,11 @@ enum Remoto {
 }
 
 impl Remoto {
-    fn novo(cloud: &crate::models::CloudSettings) -> Self {
+    async fn novo(cloud: &crate::models::CloudSettings) -> Self {
         if cloud.provider == crate::models::CloudProvider::Sftp {
             Remoto::Sftp(cloud.clone())
         } else {
-            Remoto::Dal(crate::backup::cloud::opendal::setup_opendal(cloud).expect("perfil inválido"))
+            Remoto::Dal(crate::backup::cloud::opendal::setup_opendal(cloud).await.expect("perfil inválido"))
         }
     }
 
@@ -370,7 +371,7 @@ async fn cloud_suite(profile_name: &str) {
     }
     let Some(profile) = cloud_profile(profile_name) else { return; };
     let _db = db_lock();
-    let remoto = Remoto::novo(&profile.settings);
+    let remoto = Remoto::novo(&profile.settings).await;
     let folder = format!("BahmanE2E-{}-{}", chrono::Utc::now().format("%Y%m%d%H%M%S"), profile_name.replace(' ', ""));
     let w = workdir();
     let src = make_source(w.path());
@@ -387,7 +388,8 @@ async fn cloud_suite(profile_name: &str) {
 
     let mut report: Vec<(String, bool)> = Vec::new();
     for (i, case) in cases.iter().enumerate() {
-        let sub = format!("{}/c{}", folder, i);
+        // Two new levels, so each case has to create the parent too.
+        let sub = format!("{}/c{}/nova", folder, i);
         let dest = w.path().join(format!("destino-{}", i));
         let gs = global_settings(&dest);
         let mut j = job(&format!("Nuvem{}", i), &src, &dest, case.mode.clone(), case.format.clone());
@@ -608,6 +610,42 @@ async fn cloud_suite(profile_name: &str) {
     eprintln!("[{}] {}", profile_name, line);
     report.push((line, manifests == 1 && snaps.len() == 1 && remote_blocks == referenced.len() && restored == "ok"));
 
+    // The account was changed or the remote folder emptied: the index still says the blocks were
+    // sent, but the next backup must send them again.
+    remoto.cleanup(&format!("{}/blocks", sub)).await;
+    write(&src.join("a.txt"), b"mudou de conta");
+    next_second().await;
+    run(&j, &gs).await;
+    let restored = match snapshots(&dest, &j).first().map(|s| restore(s, &w.path().join("r-conta"), None, false)) {
+        Some(Ok(root)) if tree_hashes(&root) == tree_hashes(&src) => "ok".to_string(),
+        other => format!("falhou: {:?}", other),
+    };
+    report.push((format!("Dedup / Direto depois de esvaziar a nuvem: restauração={}", restored), restored == "ok"));
+
+    // Two destinations sharing one remote folder: when the first one drops an old backup, the
+    // blocks the second one still uses must stay.
+    let sub = format!("{}/dois-destinos", folder);
+    let mut pair = Vec::new();
+    for (name, limit) in [("NuvemDivideA", 1), ("NuvemDivideB", 3)] {
+        let dest = w.path().join(name);
+        let mut j = job(name, &src, &dest, BackupMode::DeduplicatedBlock, BackupFormat::Folder);
+        j.cloud_option = JobCloudOption::Profile(profile.id.clone());
+        j.cloud_folder_name = sub.clone();
+        j.upload_mode = UploadMode::DirectToCloud;
+        j.retention_limit = limit;
+        run(&j, &global_settings(&dest)).await;
+        pair.push((CatalogGuard(j.job_id.clone()), j, dest));
+    }
+    let shared = tree_hashes(&src);
+    write(&src.join("grande.bin"), &pseudo_random(9 * 1024 * 1024 + 123, 4));
+    next_second().await;
+    run(&pair[0].1, &global_settings(&pair[0].2)).await;
+    let restored = match snapshots(&pair[1].2, &pair[1].1).first().map(|s| restore(s, &w.path().join("r-divide"), None, false)) {
+        Some(Ok(root)) if tree_hashes(&root) == shared => "ok".to_string(),
+        other => format!("falhou: {:?}", other),
+    };
+    report.push((format!("Dois destinos na mesma pasta remota: restauração do segundo={}", restored), restored == "ok"));
+
     remoto.cleanup(&folder).await;
     let left = remoto.list(&folder).await;
     eprintln!("[{}] limpeza: {} itens restantes em {}", profile_name, left.len(), folder);
@@ -642,6 +680,13 @@ async fn e2e_cloud_s3_local() {
 #[ignore]
 async fn e2e_cloud_ftp() {
     cloud_suite("FTP Local").await;
+}
+
+/// The same server with a login that does not start in `/`, as on most hosting services.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn e2e_cloud_ftp_login_in_a_subfolder() {
+    cloud_suite("FTP Subpasta").await;
 }
 
 /// Servidor SFTP local do ambiente de teste. Diferente dos outros provedores, aqui o

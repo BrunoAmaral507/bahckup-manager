@@ -118,8 +118,13 @@ fn escolher_pasta_de_dados(
 
     // 3. Tudo ao lado do executavel: instalacao antiga em C:\BahckupManager, pasta de
     //    testes, e `cargo run`. Vem antes das outras para nao mudar nada do que ja existe.
-    if exe_dir.join("config.json").exists() || !sob_program_files {
+    if exe_dir.join("config.json").exists() {
         return exe_dir.to_path_buf();
+    }
+    // The installer closes the program folder to other accounts, so a new installation outside
+    // Program Files also keeps its data in the subfolder that the installer created.
+    if !sob_program_files {
+        return if data.is_dir() { data } else { exe_dir.to_path_buf() };
     }
 
     // 4. Instalacao anterior a subpasta, com os dados em %ProgramData%. Tem de vencer a
@@ -1118,6 +1123,15 @@ mod pasta_de_dados_tests {
         let t = tempfile::tempdir().unwrap();
         let escolhida = escolher_pasta_de_dados(t.path(), None, false);
         assert_eq!(escolhida, t.path());
+    }
+
+    #[test]
+    fn a_new_installation_outside_program_files_uses_the_data_subfolder() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir(t.path().join(DATA_SUBDIR)).unwrap();
+        assert_eq!(escolher_pasta_de_dados(t.path(), None, false), t.path().join(DATA_SUBDIR));
+        com_config(t.path());
+        assert_eq!(escolher_pasta_de_dados(t.path(), None, false), t.path(), "an old installation stays where it is");
     }
 
     #[test]

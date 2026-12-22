@@ -159,6 +159,12 @@ pub async fn start(mut config: AppConfig, tx: tokio::sync::mpsc::UnboundedSender
             continue;
         }
         if avisou_segredos {
+            // The config in memory was loaded while the secrets were locked: its encryption key
+            // is blank, and running with it would write unencrypted backups.
+            match AppConfig::load() {
+                Ok(c) => config = c,
+                Err(_) => continue,
+            }
             let _ = tx.send("Segredos protegidos acessíveis de novo; backups retomados.".to_string());
             avisou_segredos = false;
         }

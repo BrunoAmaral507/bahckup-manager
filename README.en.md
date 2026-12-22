@@ -51,8 +51,8 @@ Each job has a source, a destination, a schedule and a mode:
 - **Direct upload to the cloud**, or with a local copy first.
 - **Files in use** copied through Shadow Copy (VSS), Windows only.
 - ZSTD **compression** in Blocks mode and AES-256-GCM **encryption** with Argon2id.
-- **Retention** by count or GFS (daily, weekly and monthly), on disk and in the cloud.
-- **Scheduling** by interval or cron expression.
+- **Retention** by count or GFS (daily, weekly and monthly), on disk and in the cloud. Incremental mode keeps everything.
+- **Scheduling** by interval or cron expression (`0 3 * * *`).
 - Full or selective **restore**, dry run and integrity check.
 - **Notifications** through Telegram and JSON webhook.
 - **Updates with confirmation:** the dashboard tells you when a new version is out, and the `U` key downloads and checks the installer. Nothing is downloaded unless you accept, and the notice can be turned off in Settings.

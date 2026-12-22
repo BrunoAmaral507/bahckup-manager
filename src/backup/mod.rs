@@ -127,13 +127,8 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     (_vss_guard, aviso_vss) = setup_vss(&mut job_for_backup, use_vss, tx).await;
     let job = &job_for_backup;
 
-    let base_dest = if job.use_global_destination {
-        &global_settings.destination
-    } else {
-        &job.destination_path
-    };
-
-    let cloud_folder = if job.use_global_cloud_folder { &global_settings.cloud_folder_name } else { &job.cloud_folder_name };
+    let base_dest = local_destination(job, global_settings);
+    let cloud_folder = cloud_folder_of(job, global_settings);
 
     // Resolver enable_compression respeitando use_global_compression e backup_format
     let enable_compression = if job.backup_mode == BackupMode::DeduplicatedBlock {
@@ -162,12 +157,18 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     let catalog_path = crate::system::get_data_dir().join(format!("catalog_{}.json", job.job_id));
     
     let mut old_catalog = FileCatalog::default();
-    let is_first_backup = !catalog_path.exists();
+    let app_config = crate::models::AppConfig::load().unwrap_or_else(|_| crate::models::AppConfig {
+        global_settings: global_settings.clone(),
+        cloud_profiles: vec![],
+        jobs: vec![],
+        secrets_needs_unlock: false,
+    });
+    let target = job_target(job, global_settings, &app_config.cloud_profiles);
+    let mut is_first_backup = true;
     if is_incremental || is_deduplicated || is_smart_full {
-        if let Ok(data) = fs::read_to_string(&catalog_path) {
-            if let Ok(parsed) = serde_json::from_str(&data) {
-                old_catalog = parsed;
-            }
+        if let Some(catalog) = FileCatalog::load(&job.job_id, &target) {
+            old_catalog = catalog;
+            is_first_backup = false;
         }
     }
 
@@ -179,6 +180,15 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     let unreadable_dirs = scan_directory(Path::new(&job.source_path), Path::new(&job.source_path), &mut current_catalog, &exclude_set).map_err(|e| anyhow::anyhow!(e))?;
     if unreadable_dirs > 0 {
         let _ = tx.send(format!("⚠ {} pasta(s) não puderam ser lidas e ficaram de fora deste backup.", unreadable_dirs));
+    }
+    let is_dir = Path::new(&job.source_path).is_dir();
+    // An unmounted disk leaves an empty folder. Backing that up would look like a success and
+    // push the real backups out through retention. (Folder format copies a lone file by itself.)
+    if current_catalog.is_empty() && (is_dir || is_deduplicated || enable_compression) {
+        return Err(anyhow::anyhow!(
+            "Nenhum arquivo para copiar em '{}'. Confira se a origem está acessível e se as exclusões não tiram tudo.",
+            job.source_path
+        ));
     }
 
     let mut files_to_copy = Vec::new();
@@ -202,21 +212,19 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         // Registra explicitamente que o job rodou mas foi pulado
         let duration_ms = start_time.elapsed().as_millis() as u64;
         let job_id = job.job_id.clone();
+        let message = if unreadable_dirs > 0 {
+            format!("Nenhuma alteração; {} pasta(s) não puderam ser lidas", unreadable_dirs)
+        } else {
+            "Nenhuma alteração".to_string()
+        };
         let _ = tokio::task::spawn_blocking(move || {
-            crate::database::log_execution_full(&job_id, "SKIPPED", Some("Nenhuma alteração"), 0, duration_ms)
+            crate::database::log_execution_full(&job_id, "SKIPPED", Some(&message), 0, duration_ms)
         }).await;
         
         // Mesmo sem backup novo, aplicar retenção na nuvem para limpar antigos
-        let app_config = crate::models::AppConfig::load().unwrap_or_else(|_| crate::models::AppConfig {
-            global_settings: global_settings.clone(),
-            cloud_profiles: vec![],
-            jobs: vec![],
-            secrets_needs_unlock: false,
-        });
-        let cloud_settings = resolve_cloud_settings(job, global_settings, &app_config);
+        let cloud_settings = resolve_cloud_settings(job, global_settings, &app_config.cloud_profiles);
         if let Some(cloud) = cloud_settings {
             let _ = tx.send("Executando retenção na nuvem (backup pulado, mas limpeza necessária)...".to_string());
-            let cloud_folder = if job.use_global_cloud_folder { &global_settings.cloud_folder_name } else { &job.cloud_folder_name };
             crate::backup::retention::apply_cloud_retention(job, &cloud, global_settings, tx, cloud_folder).await;
         }
         
@@ -239,14 +247,7 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     }
 
     // 5. Preparar configuração da nuvem
-    let app_config = crate::models::AppConfig::load().unwrap_or_else(|_| crate::models::AppConfig {
-        global_settings: global_settings.clone(),
-        cloud_profiles: vec![],
-        jobs: vec![],
-        secrets_needs_unlock: false,
-    });
-
-    let cloud_resolved = resolve_cloud_settings(job, global_settings, &app_config);
+    let cloud_resolved = resolve_cloud_settings(job, global_settings, &app_config.cloud_profiles);
     let (should_upload, custom_cloud) = if let Some(cs) = cloud_resolved {
         (true, Some(cs))
     } else {
@@ -261,7 +262,6 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     if should_upload && !is_deduplicated && (enable_compression || !is_direct_to_cloud) {
         crate::models::JobStatus::etapa(&job.job_id, 0.0, 0.5);
     }
-    let is_dir = Path::new(&job.source_path).is_dir();
     let ctx = crate::backup::context::UploadContext {
         job_id: Some(&job.job_id),
         tx,
@@ -280,9 +280,13 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     // Arquivos da origem que falharam: saem do catálogo gravado no fim, senão o backup
     // seguinte conclui "nenhuma alteração" e pula o arquivo para sempre.
     let mut failed_source_paths: Vec<String> = Vec::new();
-    // Falhas sem um arquivo de origem identificado (pastas ilegíveis, envio à nuvem). Com
-    // qualquer uma delas o catálogo não é gravado, para o próximo backup tentar de novo.
-    let mut opaque_failures: u32 = unreadable_dirs;
+    // Failures with no source file to blame (sending to the cloud). Any of them keeps the
+    // catalog from being saved, so the next backup tries again. Unreadable folders do not
+    // count: their files are not in the catalog, so they are copied once they can be read.
+    let mut opaque_failures: u32 = 0;
+
+    crate::backup::utils::remove_partial_backups(Path::new(base_dest), &job.name);
+    let partial_dest = Path::new(base_dest).join(format!("{}{}", crate::backup::utils::PARTIAL_PREFIX, backup_name));
 
     if is_deduplicated {
         let _ = tx.send("Iniciando Deduplicação em Blocos...".to_string());
@@ -373,10 +377,14 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
         let _ = tx.send("Copiando arquivos locais...".to_string());
         
         if enable_compression {
-            let zip_path = final_dest.with_extension("zip");
+            // Not `with_extension`: it cuts a job name at its last dot, date included.
+            let zip_path = Path::new(base_dest).join(format!("{}.zip", backup_name));
             // C4: Propagar erro de compressão
-            crate::backup::compression::zip_specific_files(Path::new(&job.source_path), &files_to_copy, &zip_path, Some(&job.job_id), 0)
-                .map_err(|e| anyhow::anyhow!("Falha na compressão: {}", e))?;
+            if let Err(e) = crate::backup::compression::zip_specific_files(Path::new(&job.source_path), &files_to_copy, &partial_dest, Some(&job.job_id), 0) {
+                crate::backup::utils::remove_any(&partial_dest);
+                return Err(anyhow::anyhow!("Falha na compressão: {}", e));
+            }
+            crate::backup::utils::publish_backup(&partial_dest, &zip_path).await.map_err(|e| anyhow::anyhow!(e))?;
             // Tamanho registrado no histórico — antes ficava 0 em todo modo que não fosse o
             // deduplicado.
             backup_size_bytes = fs::metadata(&zip_path).map(|m| m.len()).unwrap_or(0);
@@ -395,7 +403,7 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
                 if let Some(parent) = final_dest.parent() {
                     let _ = fs::create_dir_all(parent);
                 }
-                match fs::copy(&job.source_path, final_dest.clone()) {
+                match fs::copy(&job.source_path, &partial_dest) {
                     Ok(n) => backup_size_bytes += n,
                     Err(e) => {
                         let _ = tx.send(format!("ERRO: Falha ao copiar '{}': {}", job.source_path, e));
@@ -404,11 +412,11 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
                     }
                 }
             } else {
-                let _ = fs::create_dir_all(&final_dest);
+                let _ = fs::create_dir_all(&partial_dest);
                 for (i, file_rel) in files_to_copy.iter().enumerate() {
                     crate::models::JobStatus::write(&job.job_id, "Copiando arquivos...", i as f32 / files_to_copy.len() as f32 * 100.0);
                     let src = Path::new(&job.source_path).join(file_rel);
-                    let dst = final_dest.join(file_rel);
+                    let dst = partial_dest.join(file_rel);
                     if let Some(p) = dst.parent() {
                         let _ = fs::create_dir_all(p);
                     }
@@ -425,6 +433,12 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
             if copy_errors > 0 {
                 let _ = tx.send(format!("⚠ {} arquivo(s) não puderam ser copiados.", copy_errors));
             }
+            // An empty copy must not become a backup: retention would count it.
+            if copy_errors as usize >= files_to_copy.len().max(1) {
+                crate::backup::utils::remove_any(&partial_dest);
+                return Err(anyhow::anyhow!("Nenhum dos {} arquivo(s) pôde ser copiado", copy_errors));
+            }
+            crate::backup::utils::publish_backup(&partial_dest, &final_dest).await.map_err(|e| anyhow::anyhow!(e))?;
             partial_failures += copy_errors;
 
             if should_upload {
@@ -441,7 +455,9 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     let _ = tx.send("Aplicando retenção...".to_string());
     crate::backup::retention::apply_retention(job, base_dest, global_settings, tx, cloud_folder);
 
-    if should_upload {
+    if should_upload && opaque_failures > 0 {
+        let _ = tx.send("Retenção na nuvem adiada: este envio ficou incompleto.".to_string());
+    } else if should_upload {
         if let Some(ref cloud) = custom_cloud {
             crate::backup::retention::apply_cloud_retention(job, cloud, global_settings, tx, cloud_folder).await;
         }
@@ -463,8 +479,8 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     // verdade falhou fazia o backup seguinte concluir "nenhuma alteração" e pular esse
     // arquivo para sempre — um arquivo sempre em uso (banco de dados, caixa de e-mail)
     // nunca mais entrava em backup nenhum, com o histórico todo verde. Agora os arquivos
-    // que falharam saem do catálogo, e falhas sem arquivo identificado (pasta ilegível,
-    // envio à nuvem) impedem a gravação, para o próximo backup tentar tudo de novo.
+    // que falharam saem do catálogo, e falhas sem arquivo identificado (envio à nuvem)
+    // impedem a gravação, para o próximo backup tentar tudo de novo.
     if is_incremental || is_deduplicated || is_smart_full {
         if opaque_failures > 0 {
             let _ = tx.send("Catálogo não atualizado: o próximo backup vai refazer os itens que falharam.".to_string());
@@ -472,7 +488,7 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
             for failed in &failed_source_paths {
                 current_catalog.remove(failed);
             }
-            let catalog_to_save = FileCatalog { files: current_catalog, variante };
+            let catalog_to_save = FileCatalog { files: current_catalog, variante, target };
             if let Ok(catalog_json) = serde_json::to_string(&catalog_to_save) {
                 if let Err(e) = fs::write(&catalog_path, catalog_json) {
                     let _ = tx.send(format!("AVISO: Falha ao salvar catálogo: {}", e));
@@ -504,21 +520,41 @@ pub async fn execute_backup(job: &JobConfig, global_settings: &crate::models::Gl
     Ok(BackupOutcome { status, size_bytes: backup_size_bytes, duration_ms: duration, partial_failures })
 }
 
+fn local_destination<'a>(job: &'a JobConfig, global_settings: &'a crate::models::GlobalSettings) -> &'a String {
+    if job.use_global_destination { &global_settings.destination } else { &job.destination_path }
+}
+
+fn cloud_folder_of<'a>(job: &'a JobConfig, global_settings: &'a crate::models::GlobalSettings) -> &'a String {
+    if job.use_global_cloud_folder { &global_settings.cloud_folder_name } else { &job.cloud_folder_name }
+}
+
+/// Identifies where the backups of a job go. See `FileCatalog::target`.
+pub fn job_target(
+    job: &JobConfig,
+    global_settings: &crate::models::GlobalSettings,
+    profiles: &[crate::models::CloudProfile],
+) -> String {
+    let cloud = resolve_cloud_settings(job, global_settings, profiles)
+        .map(|c| crate::backup::utils::cloud_scope_key(&c, cloud_folder_of(job, global_settings)))
+        .unwrap_or_default();
+    format!("{}|{}|{}", local_destination(job, global_settings), job.name, cloud)
+}
+
 fn resolve_cloud_settings(
     job: &crate::models::JobConfig,
     global_settings: &crate::models::GlobalSettings,
-    app_config: &crate::models::AppConfig
+    profiles: &[crate::models::CloudProfile],
 ) -> Option<crate::models::CloudSettings> {
     match &job.cloud_option {
         crate::models::JobCloudOption::Global => {
             if let Some(id) = &global_settings.global_cloud_profile {
-                app_config.cloud_profiles.iter().find(|p| &p.id == id).map(|p| p.settings.clone())
+                profiles.iter().find(|p| &p.id == id).map(|p| p.settings.clone())
             } else {
                 None
             }
         }
         crate::models::JobCloudOption::Profile(id) => {
-            app_config.cloud_profiles.iter().find(|p| &p.id == id).map(|p| p.settings.clone())
+            profiles.iter().find(|p| &p.id == id).map(|p| p.settings.clone())
         }
         crate::models::JobCloudOption::None => None,
     }

@@ -62,35 +62,13 @@ pub async fn apply_ftp_retention(
 
     let _ = tx.send("Iniciando retenção FTP...".to_string());
     
-    let port = if cloud.port > 0 { cloud.port } else { 21 };
-    let addr = format!("{}:{}", cloud.host, port);
-    
-    let mut ftp_stream = match AsyncFtpStream::connect(addr).await {
-        Ok(s) => s,
+    let (mut ftp_stream, initial_dir) = match crate::backup::cloud::ftp::connect(cloud, global_settings.debug_log).await {
+        Ok(session) => session,
         Err(e) => {
-            let _ = tx.send(format!("Erro ao conectar FTP para retenção: {}", e));
+            let _ = tx.send(format!("Erro na retenção FTP: {}", e));
             return;
         }
     };
-    
-    if let Err(e) = ftp_stream.login(&cloud.access_key, &cloud.secret_key).await {
-        let _ = tx.send(format!("Erro no login FTP para retenção: {}", e));
-        return;
-    }
-
-    // Obter o diretório inicial e ajustar se necessário (alinhado com o upload)
-    let mut initial_dir = match ftp_stream.pwd().await {
-        Ok(d) => d,
-        Err(_) => String::from("/"),
-    };
-    if initial_dir == "/" {
-        if ftp_stream.cwd("/device").await.is_ok() {
-            initial_dir = String::from("/device");
-        } else if ftp_stream.cwd("/sdcard").await.is_ok() {
-            initial_dir = String::from("/sdcard");
-        }
-        let _ = ftp_stream.cwd(&initial_dir).await;
-    }
 
     let mut abs_dir = if initial_dir == "/" { String::new() } else { initial_dir.clone() };
     if !cloud_folder_name.is_empty() {

@@ -430,10 +430,12 @@ pub fn garantir_acesso_do_servico(data_dir: &Path) -> AcessoDoServico {
 /// `false` com `secrets.dat` no disco significa backup sem a chave de criptografia e sem
 /// as credenciais de nuvem — o daemon prefere nao rodar a rodar assim.
 pub fn segredos_acessiveis(data_dir: &Path, cache: &DekCache) -> bool {
-    if !data_dir.join(SECRETS_DAT_FILENAME).exists() {
-        return true;
-    }
-    if resolve_dek(data_dir, cache).is_some() {
+    let encrypted = match std::fs::read(data_dir.join(SECRETS_DAT_FILENAME)) {
+        Ok(data) => data,
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    // Opening the key is not enough: it may not be the one that encrypted secrets.dat.
+    if decrypt_with_self_heal(data_dir, cache, &encrypted).is_some() {
         return true;
     }
     // Formato anterior ao envelope: o proprio secrets.dat e um blob DPAPI.
@@ -466,6 +468,10 @@ pub fn unlock_with_passphrase(
 
     if let Ok(dpapi_wrapped) = envelope::wrap_with_dpapi(&dek) {
         key_file.dpapi_wrapped = Some(dpapi_wrapped);
+        // The service wrap may come from another PC, where only that PC's SYSTEM opens it.
+        // Leave the machine bridge again, and the daemon wraps the key for itself.
+        key_file.dpapi_machine_wrapped = envelope::wrap_with_dpapi_machine(&dek).ok();
+        key_file.dpapi_service_wrapped = None;
         let _ = write_atomic(&key_path, &key_file.to_bytes());
     }
 
@@ -583,7 +589,7 @@ mod tests {
         }
     }
 
-    fn make_config_with_secrets() -> AppConfig {
+    pub(super) fn make_config_with_secrets() -> AppConfig {
         let mut job = make_job("job1");
         job.encryption_key = "chave-do-job".to_string();
 
@@ -972,6 +978,37 @@ mod testes_do_acesso_do_servico {
             depois.dpapi_service_wrapped.is_none(),
             "o embrulho antigo do serviço abre uma DEK que não existe mais; deixá-lo só confundiria"
         );
+    }
+
+    /// secrets.key copied from another PC: its service wrap opens nothing here.
+    #[test]
+    fn unlocking_replaces_the_service_wrap_of_the_other_pc() {
+        let d = dir();
+        let mut config = super::tests::make_config_with_secrets();
+        set_recovery_passphrase(&config, d.path(), &DekCache::new(), "senha").unwrap();
+        let mut kf = ler(d.path());
+        kf.dpapi_wrapped = Some(b"other pc".to_vec());
+        kf.dpapi_service_wrapped = Some(b"other pc".to_vec());
+        kf.dpapi_machine_wrapped = None;
+        write_atomic(&d.path().join(SECRETS_KEY_FILENAME), &kf.to_bytes()).unwrap();
+
+        unlock_with_passphrase(&mut config, d.path(), &DekCache::new(), "senha").unwrap();
+
+        let kf = ler(d.path());
+        assert!(kf.dpapi_service_wrapped.is_none());
+        assert!(kf.dpapi_machine_wrapped.is_some(), "without the bridge, SYSTEM can never open the secrets");
+    }
+
+    /// The key opens but is not the one that encrypted secrets.dat: running now would write
+    /// unencrypted backups.
+    #[test]
+    fn secrets_encrypted_with_another_key_are_not_accessible() {
+        let d = dir();
+        key_file_so_do_usuario(d.path());
+        let secrets = collect(&super::tests::make_config_with_secrets());
+        let encrypted = envelope::encrypt_secrets(&secrets, &envelope::generate_dek()).unwrap();
+        write_atomic(&d.path().join(SECRETS_DAT_FILENAME), &encrypted).unwrap();
+        assert!(!segredos_acessiveis(d.path(), &DekCache::new()));
     }
 
     #[test]

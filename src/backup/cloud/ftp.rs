@@ -19,33 +19,55 @@ async fn modo_binario(ftp_stream: &mut AsyncFtpStream) -> Result<(), String> {
         .map_err(|e| format!("FTP: o servidor recusou o modo binário (TYPE I): {}", e))
 }
 
+/// Opens a session and finds the folder it starts in, which is not always `/`. Upload, restore,
+/// retention and cleanup all build their paths from that folder.
+pub async fn connect(cloud: &CloudSettings, debug_log: bool) -> Result<(AsyncFtpStream, String), String> {
+    let port = if cloud.port > 0 { cloud.port } else { 21 };
+    let mut ftp_stream = AsyncFtpStream::connect(format!("{}:{}", cloud.host, port)).await.map_err(|e| format!("FTP connect falhou: {}", e))?;
+    ftp_stream.login(&cloud.access_key, &cloud.secret_key).await.map_err(|e| format!("FTP login falhou: {}", e))?;
+    modo_binario(&mut ftp_stream).await?;
+
+    let mut root = ftp_stream.pwd().await.unwrap_or_else(|_| String::from("/"));
+    // Auto-detect para CX Explorer e servidores Android
+    if root == "/" {
+        for dir in ["/device", "/sdcard"] {
+            if ftp_stream.cwd(dir).await.is_ok() {
+                root = dir.to_string();
+                break;
+            }
+        }
+    }
+    log_ftp(&format!("Conectado a {}; pasta inicial: {}", cloud.host, root), debug_log).await;
+    Ok((ftp_stream, root))
+}
+
+/// Goes to `path` below `root`, creating the missing levels one by one: `MKD` does not create
+/// parents.
+async fn enter_dir(ftp_stream: &mut AsyncFtpStream, root: &str, path: &str) -> Result<(), String> {
+    ftp_stream.cwd(root).await.map_err(|e| format!("FTP: não foi possível abrir '{}': {}", root, e))?;
+    for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if ftp_stream.cwd(part).await.is_err() {
+            let _ = ftp_stream.mkdir(part).await;
+            ftp_stream.cwd(part).await
+                .map_err(|e| format!("FTP: não foi possível criar a pasta remota '{}': {}", part, e))?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn stream_blocks(
     cloud: &CloudSettings,
     mut block_rx: tokio::sync::mpsc::Receiver<(String, Vec<u8>)>,
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder_name: &str,
 ) -> Result<(), String> {
-    let port = if cloud.port > 0 { cloud.port } else { 21 };
-    let addr = format!("{}:{}", cloud.host, port);
-    let mut ftp_stream = AsyncFtpStream::connect(addr).await.map_err(|e| format!("FTP connect falhou: {}", e))?;
-    ftp_stream.login(&cloud.access_key, &cloud.secret_key).await.map_err(|e| format!("FTP login falhou: {}", e))?;
-    modo_binario(&mut ftp_stream).await?;
-    
-    let initial_dir = ftp_stream.pwd().await.unwrap_or_else(|_| String::from("/"));
-    let mut base_dir = if initial_dir == "/" { String::new() } else { initial_dir.clone() };
-    if !cloud_folder_name.is_empty() {
-        base_dir.push('/');
-        base_dir.push_str(cloud_folder_name);
-        let _ = ftp_stream.mkdir(&base_dir).await;
-    }
-    base_dir.push_str("/blocks");
-    let _ = ftp_stream.mkdir(&base_dir).await;
+    let (mut ftp_stream, root) = connect(cloud, false).await?;
+    enter_dir(&mut ftp_stream, &root, &cloud_path(cloud_folder_name, "blocks")).await?;
 
     let mut count = 0;
     while let Some((hash, data)) = block_rx.recv().await {
-        let remote_path = format!("{}/{}", base_dir, hash);
         let mut reader = &data[..];
-        ftp_stream.put_file(&remote_path, &mut reader).await.map_err(|e| format!("FTP put_file falhou: {}", e))?;
+        ftp_stream.put_file(&hash, &mut reader).await.map_err(|e| format!("FTP put_file falhou: {}", e))?;
         count += 1;
         if count % 50 == 0 {
             let _ = tx.send(format!("Enviados {} blocos para a nuvem...", count));
@@ -73,54 +95,13 @@ pub async fn upload(
     let mut failures: u32 = 0;
 
     log_ftp(&format!("Iniciando upload FTP para {}", cloud.host), debug_log).await;
-    let port = if cloud.port > 0 { cloud.port } else { 21 };
-    let addr = format!("{}:{}", cloud.host, port);
-    
-    let mut ftp_stream = match AsyncFtpStream::connect(addr).await {
-        Ok(stream) => stream,
+    let (mut ftp_stream, root) = match connect(cloud, debug_log).await {
+        Ok(session) => session,
         Err(e) => {
-            let err = format!("FTP connect falhou: {}", e);
-            log_ftp(&err, debug_log).await;
-            return Err(err);
+            log_ftp(&e, debug_log).await;
+            return Err(e);
         }
     };
-    log_ftp("Conexão bem sucedida. Tentando login...", debug_log).await;
-    match ftp_stream.login(&cloud.access_key, &cloud.secret_key).await {
-        Ok(_) => {}
-        Err(e) => {
-            let err = format!("FTP login falhou: {}", e);
-            log_ftp(&err, debug_log).await;
-            return Err(err);
-        }
-    }
-    if let Err(e) = modo_binario(&mut ftp_stream).await {
-        log_ftp(&e, debug_log).await;
-        return Err(e);
-    }
-
-    // Obter o diretório inicial
-    let mut initial_dir = match ftp_stream.pwd().await {
-        Ok(d) => {
-            log_ftp(&format!("PWD inicial obtido com sucesso: {}", d), debug_log).await;
-            d
-        },
-        Err(e) => {
-            log_ftp(&format!("Erro ao obter PWD inicial, usando '/': {}", e), debug_log).await;
-            String::from("/")
-        },
-    };
-
-    // Auto-detect para CX Explorer e servidores Android
-    if initial_dir == "/" {
-        if ftp_stream.cwd("/device").await.is_ok() {
-            initial_dir = String::from("/device");
-            log_ftp("Auto-detect CX Explorer: initial_dir ajustado para /device", debug_log).await;
-        } else if ftp_stream.cwd("/sdcard").await.is_ok() {
-            initial_dir = String::from("/sdcard");
-            log_ftp("Auto-detect: initial_dir ajustado para /sdcard", debug_log).await;
-        }
-        let _ = ftp_stream.cwd(&initial_dir).await;
-    }
 
     if is_zip {
         log_ftp(&format!("Iniciando upload do arquivo zip: {}.zip", backup_name), debug_log).await;
@@ -128,21 +109,7 @@ pub async fn upload(
         let local_file = tokio::fs::File::open(local_path).await.map_err(|e| e.to_string())?;
         let total_size = local_file.metadata().await.map_err(|e| e.to_string())?.len();
         
-        // H: o `MKD` do FTP não cria níveis intermediários. Este mkdir único do caminho
-        // inteiro falhava para qualquer pasta aninhada ("Backups/Servidor"), o erro era
-        // ignorado e o `put_file` seguinte morria com "550 No such file or directory".
-        // O envio de pasta, logo abaixo, já caminhava componente a componente — a mesma
-        // regra estava aplicada de dois jeitos no mesmo arquivo.
-        for parte in cloud_folder_name.split('/').filter(|p| !p.is_empty() && *p != ".") {
-            if ftp_stream.cwd(parte).await.is_err() {
-                let _ = ftp_stream.mkdir(parte).await;
-                if let Err(e) = ftp_stream.cwd(parte).await {
-                    let err = format!("FTP: não foi possível criar a pasta remota '{}': {}", parte, e);
-                    log_ftp(&err, debug_log).await;
-                    return Err(err);
-                }
-            }
-        }
+        enter_dir(&mut ftp_stream, &root, cloud_folder_name).await?;
 
         // Relativo: já estamos dentro da pasta de destino.
         let remote_zip = format!("{}.zip", backup_name);
@@ -169,7 +136,7 @@ pub async fn upload(
 
         let total = files_to_upload.len();
         let mut count = 0;
-        let mut created_dirs = std::collections::HashSet::new();
+        let mut current_dir = None;
         for path in files_to_upload {
             let remote_path = if local_path.is_file() {
                 cloud_path(cloud_folder_name, backup_name)
@@ -182,32 +149,16 @@ pub async fn upload(
 
             log_ftp(&format!("Iniciando upload de: {} -> {}", path.display(), remote_path), debug_log).await;
 
-            if let Err(e) = ftp_stream.cwd(&initial_dir).await {
-                log_ftp(&format!("Erro ao retornar ao initial_dir '{}': {}", initial_dir, e), debug_log).await;
-            }
-            
-            let parent = std::path::Path::new(&remote_path).parent().unwrap_or(std::path::Path::new(""));
-            let parent_str = parent.to_string_lossy().replace("\\", "/");
-            if !parent_str.is_empty() && parent_str != "." {
-                let parts: Vec<&str> = parent_str.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-                let is_created = created_dirs.contains(&parent_str);
-                
-                for part in parts {
-                    if is_created {
-                        let _ = ftp_stream.cwd(part).await;
-                    } else {
-                        if ftp_stream.cwd(part).await.is_err() {
-                            let _ = ftp_stream.mkdir(part).await;
-                            if let Err(e) = ftp_stream.cwd(part).await {
-                                log_ftp(&format!("Erro crítico ao navegar para '{}': {}", part, e), debug_log).await;
-                            }
-                        }
-                    }
+            let parent = remote_path.rsplit_once('/').map(|(dir, _)| dir.to_string()).unwrap_or_default();
+            if current_dir.as_ref() != Some(&parent) {
+                current_dir = None;
+                if let Err(e) = enter_dir(&mut ftp_stream, &root, &parent).await {
+                    log_ftp(&e, debug_log).await;
+                    let _ = tx.send(format!("Aviso: Falha ao enviar '{}': {}", remote_path, e));
+                    failures += 1;
+                    continue;
                 }
-                
-                if !is_created {
-                    created_dirs.insert(parent_str.clone());
-                }
+                current_dir = Some(parent);
             }
             
             let file_name = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();

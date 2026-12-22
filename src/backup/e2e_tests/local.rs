@@ -327,7 +327,7 @@ async fn e2e_dry_run_reports_changes() {
     let j = job("Dry", &src, &dest, BackupMode::IncrementalFile, BackupFormat::Folder);
     let _c = CatalogGuard(j.job_id.clone());
 
-    let before = crate::backup::run_dry_run(&j).unwrap();
+    let before = crate::backup::run_dry_run(&j, &gs, &[]).unwrap();
     assert_eq!(before.new_files.len(), tree_hashes(&src).len(), "sem catálogo, tudo é novo");
 
     run(&j, &gs).await.ok();
@@ -335,7 +335,7 @@ async fn e2e_dry_run_reports_changes() {
     modify_source(&src);
     fs::remove_file(src.join("vazio.dat")).unwrap();
 
-    let report = crate::backup::run_dry_run(&j).unwrap();
+    let report = crate::backup::run_dry_run(&j, &gs, &[]).unwrap();
     assert_eq!(report.new_files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), vec!["novo.txt"]);
     assert_eq!(report.modified_files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), vec!["a.txt"]);
     assert_eq!(report.deleted_files, vec!["vazio.dat".to_string()]);
@@ -818,4 +818,184 @@ async fn e2e_modo_completo_com_senha_avisa_que_nao_cifra() {
     let mut j = job("SemCifra", &src, &dest, BackupMode::Full, BackupFormat::Zip);
     j.encryption_key = "senha-A".to_string();
     assert!(run(&j, &gs).await.has_message("não é cifrado"));
+}
+
+/// Retention must not delete the first incremental backup: it is the only copy of the files
+/// that never changed.
+#[tokio::test]
+async fn incremental_backups_past_the_limit_still_rebuild_the_source() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let mut j = job("IncLimite", &src, &dest, BackupMode::IncrementalFile, BackupFormat::Folder);
+    j.retention_limit = 3;
+    let _c = CatalogGuard(j.job_id.clone());
+    for i in 0..5 {
+        fs::write(src.join("a.txt"), format!("versao {}", i)).unwrap();
+        assert_eq!(run(&j, &gs).await.ok().status, "SUCCESS");
+        next_second().await;
+    }
+
+    let out = w.path().join("r");
+    for snap in snapshots(&dest, &j).iter().rev() {
+        restore(snap, &out, None, false).unwrap();
+    }
+    assert_eq!(tree_hashes(&out), tree_hashes(&src));
+}
+
+/// The restore screen offers the source folder as destination: a restore that fails must leave
+/// the files there as they were.
+#[tokio::test]
+async fn a_failed_restore_keeps_the_existing_files() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let before = tree_hashes(&src);
+
+    let mut j = job("RestauraErrado", &src, &dest, BackupMode::DeduplicatedBlock, BackupFormat::Folder);
+    let _c = CatalogGuard(j.job_id.clone());
+    j.encryption_key = "senha-certa".into();
+    run(&j, &gs).await.ok();
+    let snap = &snapshots(&dest, &j)[0];
+    let wrong = derive("senha-errada");
+    assert!(restore(snap, &src, wrong.as_ref(), false).is_err());
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let selected = ["a.txt".to_string(), "sub".to_string()].into_iter().collect();
+    assert!(crate::backup::restore_selected_files(snap, &selected, &src, wrong.as_ref(), false, &tx).is_err());
+    // An empty file has no block to refuse, so it is restored; everything else is untouched.
+    assert_eq!(tree_hashes(&src), before);
+
+    let z = job("RestauraZip", &src, &dest, BackupMode::Full, BackupFormat::Zip);
+    run(&z, &gs).await.ok();
+    let snap = snapshots(&dest, &z).remove(0);
+    let mut bytes = fs::read(&snap.path).unwrap();
+    // The incompressible part of grande.bin: the CRC check fails when the entry ends.
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    fs::write(&snap.path, bytes).unwrap();
+    assert!(restore(&snap, &src, None, false).is_err());
+    assert_eq!(tree_hashes(&src), before);
+}
+
+#[tokio::test]
+async fn an_empty_source_is_an_error_and_keeps_the_real_backups() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let mut j = job("DiscoSumiu", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    j.retention_limit = 1;
+    run(&j, &gs).await.ok();
+    next_second().await;
+    let unmounted = w.path().join("vazia");
+    fs::create_dir(&unmounted).unwrap();
+    j.source_path = unmounted.to_string_lossy().to_string();
+
+    assert!(run(&j, &gs).await.outcome.is_err());
+    assert_eq!(restore_latest(&dest, &j, &w.path().join("r"), None, false), tree_hashes(&src));
+}
+
+#[tokio::test]
+async fn retention_of_zero_does_not_delete_the_backup_just_made() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let mut j = job("LimiteZero", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    j.retention_limit = 0;
+    run(&j, &gs).await.ok();
+    assert_eq!(snapshots(&dest, &j).len(), 1);
+
+    j.retention_mode = RetentionMode::GFS;
+    j.gfs_config = GFSConfig { keep_daily: 0, keep_weekly: 0, keep_monthly: 0 };
+    next_second().await;
+    run(&j, &gs).await.ok();
+    assert_eq!(snapshots(&dest, &j).len(), 2);
+}
+
+/// A new destination or a new name has no backup yet, even if the source did not change.
+#[tokio::test]
+async fn changing_destination_or_name_makes_a_complete_backup() {
+    let _db = db_lock();
+    for mode in [BackupMode::IncrementalFile, BackupMode::SmartFull, BackupMode::DeduplicatedBlock] {
+        let w = workdir();
+        let src = make_source(w.path());
+        let dest = w.path().join("destino");
+        let gs = global_settings(&dest);
+        let mut j = job("Muda", &src, &dest, mode.clone(), BackupFormat::Folder);
+        let _c = CatalogGuard(j.job_id.clone());
+        run(&j, &gs).await.ok();
+        assert_eq!(run(&j, &gs).await.ok().status, "SKIPPED", "{:?}", mode);
+
+        let new_disk = w.path().join("disco-novo");
+        j.destination_path = new_disk.to_string_lossy().to_string();
+        assert_eq!(run(&j, &gs).await.ok().status, "SUCCESS", "{:?}", mode);
+        assert_eq!(restore_latest(&new_disk, &j, &w.path().join("r1"), None, false), tree_hashes(&src), "{:?}", mode);
+
+        j.name = "Outro".into();
+        assert_eq!(run(&j, &gs).await.ok().status, "SUCCESS", "{:?}", mode);
+        assert_eq!(restore_latest(&new_disk, &j, &w.path().join("r2"), None, false), tree_hashes(&src), "{:?}", mode);
+    }
+}
+
+#[tokio::test]
+async fn a_job_name_with_a_dot_keeps_every_zip() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let j = job("site.com", &src, &dest, BackupMode::Full, BackupFormat::Zip);
+    run(&j, &gs).await.ok();
+    next_second().await;
+    run(&j, &gs).await.ok();
+    assert_eq!(snapshots(&dest, &j).len(), 2);
+    assert_eq!(restore_latest(&dest, &j, &w.path().join("r"), None, false), tree_hashes(&src));
+}
+
+/// A shutdown leaves the backup under its provisional name: it is not offered for restore, does
+/// not count for retention, and the next run removes it.
+#[tokio::test]
+async fn what_an_interrupted_backup_left_is_ignored_and_cleaned() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let gs = global_settings(&dest);
+    let j = job("Caiu", &src, &dest, BackupMode::Full, BackupFormat::Folder);
+    let left = dest.join(format!("{}Caiu_20260101_030000", crate::backup::utils::PARTIAL_PREFIX));
+    fs::create_dir_all(&left).unwrap();
+    fs::write(left.join("a.txt"), b"metade").unwrap();
+    assert!(snapshots(&dest, &j).is_empty());
+
+    run(&j, &gs).await.ok();
+    assert!(!left.exists());
+    assert_eq!(count_files(&dest), 1, "only the finished backup may remain");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_failed_copy_or_zip_leaves_no_backup_behind() {
+    let _db = db_lock();
+    let w = workdir();
+    let src = w.path().join("origem");
+    fs::create_dir_all(&src).unwrap();
+    let locked = src.join("em-uso.db");
+    fs::write(&locked, b"aberto").unwrap();
+    let _lock = super::special::lock_exclusively(&locked);
+    for (mode, format) in [(BackupMode::Full, BackupFormat::Folder), (BackupMode::Full, BackupFormat::Zip), (BackupMode::DeduplicatedBlock, BackupFormat::Folder)] {
+        let dest = w.path().join(format!("destino-{:?}-{:?}", mode, format));
+        let gs = global_settings(&dest);
+        let j = job("Falha", &src, &dest, mode, format);
+        let _c = CatalogGuard(j.job_id.clone());
+        assert!(run(&j, &gs).await.outcome.is_err());
+        assert!(snapshots(&dest, &j).is_empty());
+        assert!(!fs::read_dir(&dest).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(crate::backup::utils::PARTIAL_PREFIX)));
+    }
 }

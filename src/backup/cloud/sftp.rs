@@ -53,15 +53,10 @@ impl client::Handler for SftpClientHandler {
     }
 }
 
-pub async fn stream_blocks(
-    cloud: &CloudSettings,
-    mut block_rx: tokio::sync::mpsc::Receiver<(String, Vec<u8>)>,
-    tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    cloud_folder_name: &str,
-) -> Result<(), String> {
+pub async fn connect(cloud: &CloudSettings) -> Result<SftpSession, String> {
     let config = Arc::new(client::Config::default());
     let sh = SftpClientHandler { host: cloud.host.clone() };
-    let endpoint = if cloud.port > 0 { format!("{}:{}", cloud.host, cloud.port) } else { format!("{}:22", cloud.host) };
+    let endpoint = format!("{}:{}", cloud.host, if cloud.port > 0 { cloud.port } else { 22 });
     let connect_future = client::connect(config, endpoint, sh);
     let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
         Ok(Ok(s)) => s,
@@ -73,22 +68,32 @@ pub async fn stream_blocks(
     }
     let channel = session.channel_open_session().await.map_err(|e| e.to_string())?;
     channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())?;
-    
-    // Criar diretório blocks
-    // H: nível a nível — um `create_dir` do caminho inteiro não cria os intermediários.
-    let mut base_dir = String::from(".");
-    for part in cloud_folder_name.split('/').filter(|p| !p.is_empty() && *p != ".") {
-        base_dir.push('/');
-        base_dir.push_str(part);
-        let _ = sftp.create_dir(&base_dir).await;
+    SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())
+}
+
+/// Creates `path` level by level: one `create_dir` of the whole path does not create parents.
+pub async fn make_dirs(sftp: &SftpSession, path: &str) {
+    let mut current = String::from(".");
+    for part in path.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        current.push('/');
+        current.push_str(part);
+        let _ = sftp.create_dir(&current).await;
     }
-    base_dir.push_str("/blocks");
-    let _ = sftp.create_dir(&base_dir).await;
+}
+
+pub async fn stream_blocks(
+    cloud: &CloudSettings,
+    mut block_rx: tokio::sync::mpsc::Receiver<(String, Vec<u8>)>,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    cloud_folder_name: &str,
+) -> Result<(), String> {
+    let sftp = connect(cloud).await?;
+    let blocks_dir = super::cloud_path(cloud_folder_name, "blocks");
+    make_dirs(&sftp, &blocks_dir).await;
 
     let mut count = 0;
     while let Some((hash, data)) = block_rx.recv().await {
-        let remote_path = format!("{}/{}", base_dir, hash);
+        let remote_path = sftp_path(&blocks_dir, &hash);
         let mut file = sftp.create(&remote_path).await.map_err(|e| format!("Erro no SFTP create: {}", e))?;
         let mut reader = &data[..];
         tokio::io::copy(&mut reader, &mut file).await.map_err(|e| format!("Erro no SFTP write: {}", e))?;
@@ -120,26 +125,7 @@ pub async fn upload(
     let mut failures: u32 = 0;
     let _ = tx.send(locale.msg_cloud_sftp_init.to_string());
     
-    let config = Arc::new(client::Config::default());
-    let sh = SftpClientHandler { host: cloud.host.clone() };
-    let endpoint = if cloud.port > 0 { format!("{}:{}", cloud.host, cloud.port) } else { format!("{}:22", cloud.host) };
-    
-    let connect_future = client::connect(config, endpoint, sh);
-    let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("Falha na conexão SFTP: {}", e)),
-        Err(_) => return Err("Timeout ao conectar ao servidor SFTP (30s)".to_string()),
-    };
-    
-    let auth_res = session.authenticate_password(&cloud.access_key, &cloud.secret_key).await.map_err(|e| e.to_string())?;
-    // B: authenticate_password agora retorna AuthResult (não mais bool direto).
-    if !auth_res.success() {
-        return Err("Falha na autenticação SFTP".to_string());
-    }
-    
-    let channel = session.channel_open_session().await.map_err(|e| e.to_string())?;
-    channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-    let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())?;
+    let sftp = connect(cloud).await?;
 
     if is_zip {
         let _ = tx.send(locale.msg_cloud_uploading_zip.replace("{}", backup_name));
@@ -147,16 +133,7 @@ pub async fn upload(
         let total_size = local_file.metadata().await.map_err(|e| e.to_string())?.len();
         let remote_path = sftp_path(cloud_folder_name, &format!("{}.zip", backup_name));
         
-        // H: um `create_dir` do caminho inteiro não cria os níveis intermediários, então
-        // qualquer pasta remota aninhada ("Backups/Servidor") fazia o `create` abaixo
-        // falhar com "No such file". O envio de pasta, logo adiante, já monta componente
-        // a componente — a mesma regra estava escrita de dois jeitos no mesmo arquivo.
-        let mut current = String::from(".");
-        for part in cloud_folder_name.split('/').filter(|p| !p.is_empty() && *p != ".") {
-            current.push('/');
-            current.push_str(part);
-            let _ = sftp.create_dir(&current).await;
-        }
+        make_dirs(&sftp, cloud_folder_name).await;
         
         let mut file = sftp.create(&remote_path).await.map_err(|e| format!("Erro sftp.create_zip: {}", e))?;
         
@@ -208,13 +185,7 @@ pub async fn upload(
             let parent = Path::new(&remote_path).parent().unwrap_or(Path::new(""));
             let parent_str = parent.to_string_lossy().replace("\\", "/");
             if !parent_str.is_empty() && parent_str != "." && !created_dirs.contains(&parent_str) {
-                let parts: Vec<&str> = parent_str.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-                let mut current = String::from(".");
-                for part in parts {
-                    current.push('/');
-                    current.push_str(part);
-                    let _ = sftp.create_dir(&current).await;
-                }
+                make_dirs(&sftp, &parent_str).await;
                 created_dirs.insert(parent_str.clone());
             }
             

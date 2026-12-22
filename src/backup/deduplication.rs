@@ -110,6 +110,10 @@ pub async fn backup_deduplicated_blocks(
         .map(|cs| crate::backup::utils::cloud_scope_key(cs, cloud_folder_name))
         .unwrap_or_default();
     let cloud_index = crate::backup::cloud_index::SharedCloudIndex::new(base_dest, &cloud_scope);
+    if let Some(cs) = cloud_settings {
+        let remote = crate::backup::cloud::Remote::connect(cs).await?;
+        cloud_index.keep_only(&remote.list(&crate::backup::cloud::cloud_path(cloud_folder_name, "blocks")).await?);
+    }
     let mut block_tx_opt = None;
     let mut upload_handle = None;
 
@@ -265,12 +269,19 @@ pub async fn backup_deduplicated_blocks(
         }
     }
     
+    if manifest.files.is_empty() && !failed_paths.is_empty() {
+        return Err(format!("Nenhum dos {} arquivo(s) pôde ser lido", failed_paths.len()));
+    }
+
     let manifest_path = base_dest.join(format!("{}.manifest.json", backup_name));
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    fs::write(&manifest_path, &manifest_json).map_err(|e| e.to_string())?;
+    // A half-written manifest would keep the garbage collector off until someone deletes it.
+    let manifest_part = base_dest.join(format!("{}.manifest.part", backup_name));
+    fs::write(&manifest_part, &manifest_json).map_err(|e| e.to_string())?;
     
     // M11: fsync no manifesto — é o ponto de commit do backup
-    sync_file(&manifest_path)?;
+    sync_file(&manifest_part)?;
+    fs::rename(&manifest_part, &manifest_path).map_err(|e| e.to_string())?;
     
     total_backup_size += fs::metadata(&manifest_path).map(|m| m.len()).unwrap_or(0);
 

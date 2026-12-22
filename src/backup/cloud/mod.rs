@@ -5,7 +5,6 @@ pub mod download;
 pub mod gdrive;
 
 pub use opendal::setup_opendal;
-pub use sftp::SftpClientHandler;
 
 use std::path::Path;
 use crate::models::{CloudSettings, CloudProvider};
@@ -14,6 +13,66 @@ use crate::backup::context::UploadContext;
 /// Constrói path remoto com ou sem subpasta (S3/FTP).
 pub fn cloud_path(folder: &str, rest: &str) -> String {
     if folder.is_empty() { rest.to_string() } else { format!("{}/{}", folder, rest) }
+}
+
+/// Lists, reads and deletes remote files the same way for every provider.
+pub enum Remote {
+    Dal(::opendal::Operator),
+    Sftp(russh_sftp::client::SftpSession),
+}
+
+impl Remote {
+    pub async fn connect(cloud: &CloudSettings) -> Result<Self, String> {
+        Ok(match cloud.provider {
+            CloudProvider::Sftp => Remote::Sftp(sftp::connect(cloud).await?),
+            _ => Remote::Dal(setup_opendal(cloud).await?),
+        })
+    }
+
+    /// Names of the files directly in `dir`. When listing fails the folder may just not exist
+    /// yet, and servers report that in different ways: create it and list again.
+    pub async fn list(&self, dir: &str) -> Result<std::collections::HashSet<String>, String> {
+        let error = |e: String| format!("Erro ao listar '{}' na nuvem: {}", dir, e);
+        let paths: Vec<String> = match self {
+            Remote::Dal(op) => {
+                let path = format!("{}/", dir);
+                let entries = match op.list(&path).await {
+                    Ok(entries) => entries,
+                    Err(_) => {
+                        op.create_dir(&path).await.map_err(|e| error(e.to_string()))?;
+                        op.list(&path).await.map_err(|e| error(e.to_string()))?
+                    }
+                };
+                entries.iter().map(|e| e.path().to_string()).collect()
+            }
+            Remote::Sftp(session) => {
+                let path = format!("./{}", dir);
+                let entries = match session.read_dir(&path).await {
+                    Ok(entries) => entries,
+                    Err(_) => {
+                        sftp::make_dirs(session, dir).await;
+                        session.read_dir(&path).await.map_err(|e| error(e.to_string()))?
+                    }
+                };
+                entries.map(|e| e.file_name()).collect()
+            }
+        };
+        Ok(paths.iter().filter_map(|p| p.rsplit('/').next()).filter(|n| !n.is_empty()).map(str::to_string).collect())
+    }
+
+    pub async fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Remote::Dal(op) => op.read(path).await.map(|b| b.to_vec()).map_err(|e| e.to_string()),
+            Remote::Sftp(session) => session.read(path).await.map_err(|e| e.to_string()),
+        }
+    }
+
+    pub async fn delete(&self, path: &str) -> Result<(), String> {
+        match self {
+            Remote::Dal(op) => op.delete(path).await.map_err(|e| e.to_string()),
+            Remote::Sftp(session) => session.remove_file(path).await.map_err(|e| e.to_string()),
+        }
+    }
 }
 
 pub struct ProgressReader<R> {

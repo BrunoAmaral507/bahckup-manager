@@ -186,6 +186,29 @@ mod tests {
     }
 }
 
+/// Whether retention may delete backups of this job. If not, says why in the log.
+fn may_delete(job: &JobConfig, global: &GlobalSettings, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> bool {
+    // Every incremental backup holds only what changed: the oldest one is the only copy of the
+    // files that never changed since.
+    if job.backup_mode == crate::models::BackupMode::IncrementalFile {
+        let _ = tx.send("Retenção não se aplica ao modo Incremental: cada backup depende dos anteriores.".to_string());
+        return false;
+    }
+    let (mode, limit, gfs) = if job.use_global_limit {
+        (global.retention_mode, global.retention_limit, &global.gfs_config)
+    } else {
+        (job.retention_mode, job.retention_limit, &job.gfs_config)
+    };
+    let keeps_something = match mode {
+        RetentionMode::Simple => limit > 0,
+        RetentionMode::GFS => gfs.keep_daily > 0 || gfs.keep_weekly > 0 || gfs.keep_monthly > 0,
+    };
+    if !keeps_something {
+        let _ = tx.send("Retenção ignorada: o limite 0 apagaria todos os backups.".to_string());
+    }
+    keeps_something
+}
+
 pub fn apply_retention(
     job: &JobConfig,
     base_dest: &str,
@@ -193,6 +216,9 @@ pub fn apply_retention(
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder: &str,
 ) {
+    if !may_delete(job, global_settings, tx) {
+        return;
+    }
     let mode = if job.use_global_limit {
         global_settings.retention_mode
     } else {
@@ -212,6 +238,9 @@ pub async fn apply_cloud_retention(
     tx: &tokio::sync::mpsc::UnboundedSender<String>,
     cloud_folder_name: &str,
 ) {
+    if !may_delete(job, global_settings, tx) {
+        return;
+    }
     let mode = if job.use_global_limit {
         global_settings.retention_mode
     } else {

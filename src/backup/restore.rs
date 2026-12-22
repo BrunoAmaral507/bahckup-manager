@@ -4,6 +4,7 @@ use std::io::Write;
 
 use crate::backup::deduplication::BlockManifest;
 use crate::backup::encryption;
+use crate::backup::utils::{finish_part, part_path};
 
 /// Informações de um snapshot (ponto no tempo) disponível para restauração.
 #[derive(Debug, Clone)]
@@ -160,41 +161,12 @@ pub fn restore_deduplicated(
             }
         }
 
-        // Abrir arquivo de destino
-        let mut output = match File::create(&dest_file) {
-            Ok(f) => f,
+        match write_from_blocks(&dest_file, &file_blocks.blocks, &block_dirs, encryption_key, is_compressed) {
+            Ok(()) => restored += 1,
             Err(e) => {
-                let _ = tx.send(format!("Erro ao criar arquivo {:?}: {}", dest_file, e));
+                let _ = tx.send(format!("⚠ {} (arquivo: {})", e, rel_path));
                 errors += 1;
-                continue;
             }
-        };
-
-        let mut file_ok = true;
-        for hash in &file_blocks.blocks {
-            let restored_data = match read_verified_block(&block_dirs, hash, encryption_key, is_compressed) {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = tx.send(format!("⚠ {} (arquivo: {})", e, rel_path));
-                    file_ok = false;
-                    break;
-                }
-            };
-
-            // Escrever no arquivo de saída
-            if let Err(e) = output.write_all(&restored_data) {
-                let _ = tx.send(format!("Erro ao escrever em {:?}: {}", dest_file, e));
-                file_ok = false;
-                break;
-            }
-        }
-
-        if file_ok {
-            restored += 1;
-        } else {
-            errors += 1;
-            // Tentar remover arquivo parcial
-            let _ = fs::remove_file(&dest_file);
         }
 
         if restored % 50 == 0 || restored + errors == total_files {
@@ -214,6 +186,38 @@ pub fn restore_deduplicated(
     }
     let _ = tx.send(format!("✓ Restauração concluída com sucesso! {} arquivos restaurados.", restored));
     Ok(())
+}
+
+/// Rebuilds one file from its blocks. An existing `dest` is only replaced when every block was
+/// checked: the destination is usually the live source folder.
+fn write_from_blocks(
+    dest: &Path,
+    blocks: &[String],
+    block_dirs: &[PathBuf],
+    encryption_key: Option<&[u8; 32]>,
+    is_compressed: bool,
+) -> Result<(), String> {
+    let part = part_path(dest);
+    let written = File::create(&part).map_err(|e| format!("Erro ao criar {:?}: {}", part, e)).and_then(|mut output| {
+        for hash in blocks {
+            let data = read_verified_block(block_dirs, hash, encryption_key, is_compressed)?;
+            output.write_all(&data).map_err(|e| format!("Erro ao escrever em {:?}: {}", part, e))?;
+        }
+        Ok(())
+    });
+    finish_part(&part, dest, written)
+}
+
+/// Copies one file over `dest`, which stays as it was if the copy fails.
+fn copy_replacing(src: &Path, dest: &Path) -> Result<u64, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Erro ao criar pasta {:?}: {}", parent, e))?;
+    }
+    let part = part_path(dest);
+    let copied = fs::copy(src, &part).map_err(|e| format!("Erro ao copiar {:?}: {}", src, e));
+    let size = *copied.as_ref().unwrap_or(&0);
+    finish_part(&part, dest, copied.map(|_| ()))?;
+    Ok(size)
 }
 
 /// Lê um bloco, desfaz criptografia/compressão e confere o SHA-256 com o hash do manifesto
@@ -359,10 +363,12 @@ pub fn restore_zip(
             if let Some(parent) = dest_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let mut outfile = File::create(&dest_path)
-                .map_err(|e| format!("Erro ao criar {:?}: {}", dest_path, e))?;
-            std::io::copy(&mut entry, &mut outfile)
-                .map_err(|e| format!("Erro ao extrair {:?}: {}", name, e))?;
+            let part = part_path(&dest_path);
+            let written = File::create(&part)
+                .and_then(|mut outfile| std::io::copy(&mut entry, &mut outfile))
+                .map(|_| ())
+                .map_err(|e| format!("Erro ao extrair {:?}: {}", name, e));
+            finish_part(&part, &dest_path, written)?;
         }
 
         if (i + 1) % 100 == 0 || i + 1 == total {
@@ -386,17 +392,42 @@ pub fn restore_folder(
     fs::create_dir_all(restore_dest)
         .map_err(|e| format!("Erro ao criar pasta de destino: {}", e))?;
 
-    // content_only: o conteúdo do snapshot vai direto para restore_dest, como no Zip e no
-    // deduplicado — antes era criada uma subpasta "<Job>_<timestamp>" dentro do destino.
-    let mut options = fs_extra::dir::CopyOptions::new();
-    options.content_only = true;
-    options.overwrite = true;
-
-    fs_extra::dir::copy(backup_folder, restore_dest, &options)
-        .map_err(|e| format!("Erro ao copiar: {}", e))?;
+    // O conteúdo do snapshot vai direto para restore_dest, como no Zip e no deduplicado —
+    // antes era criada uma subpasta "<Job>_<timestamp>" dentro do destino.
+    let (_, _, errors) = copy_tree(backup_folder, backup_folder, restore_dest, tx);
+    if errors > 0 {
+        return Err(format!("{} item(ns) não puderam ser restaurados", errors));
+    }
 
     let _ = tx.send(format!("✓ Pasta restaurada com sucesso em {:?}", restore_dest));
     Ok(())
+}
+
+/// Copies `src` and everything under it to `dest`, keeping the path relative to `root`.
+/// Returns (bytes, files, errors); one bad file does not stop the others.
+fn copy_tree(src: &Path, root: &Path, dest: &Path, tx: &tokio::sync::mpsc::UnboundedSender<String>) -> (u64, usize, usize) {
+    let (mut total, mut count, mut errors) = (0, 0, 0);
+    for entry in walkdir::WalkDir::new(src) {
+        let copied = entry.map_err(|e| e.to_string()).and_then(|entry| {
+            let target = dest.join(entry.path().strip_prefix(root).unwrap_or(entry.path()));
+            if entry.path().is_dir() {
+                return fs::create_dir_all(&target).map(|_| None).map_err(|e| format!("Erro ao criar pasta {:?}: {}", target, e));
+            }
+            copy_replacing(entry.path(), &target).map(Some)
+        });
+        match copied {
+            Ok(Some(size)) => {
+                total += size;
+                count += 1;
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let _ = tx.send(e);
+                errors += 1;
+            }
+        }
+    }
+    (total, count, errors)
 }
 
 /// Função principal de restauração que despacha para o motor correto
@@ -734,44 +765,18 @@ fn restore_selected_from_folder(
 ) -> Result<u64, String> {
     let mut total = 0u64;
     let mut count = 0;
+    let mut errors = 0;
 
     for rel_path in selected {
-        let src = backup_folder.join(rel_path);
-        let dst = dest.join(rel_path);
-
-        if src.is_dir() {
-            // Copy entire subtree
-            let _ = fs::create_dir_all(&dst);
-            for entry in walkdir::WalkDir::new(&src).into_iter().flatten() {
-                let entry_path = entry.path();
-                if entry_path.is_file() {
-                    let rel_to_src = entry_path.strip_prefix(backup_folder).unwrap_or(entry_path);
-                    let file_dst = dest.join(rel_to_src);
-                    if let Some(parent) = file_dst.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if let Ok(meta) = fs::copy(entry_path, &file_dst) {
-                        total += meta;
-                        count += 1;
-                    }
-                }
-            }
-        } else if src.is_file() {
-            if let Some(parent) = dst.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            match fs::copy(&src, &dst) {
-                Ok(size) => {
-                    total += size;
-                    count += 1;
-                }
-                Err(e) => {
-                    let _ = tx.send(format!("Erro ao copiar {}: {}", rel_path, e));
-                }
-            }
-        }
+        let (bytes, files, failed) = copy_tree(&backup_folder.join(rel_path), backup_folder, dest, tx);
+        total += bytes;
+        count += files;
+        errors += failed;
     }
 
+    if errors > 0 {
+        return Err(format!("{} item(ns) selecionado(s) não puderam ser restaurados", errors));
+    }
     let _ = tx.send(format!("✓ {} arquivos restaurados ({} bytes)", count, total));
     Ok(total)
 }
@@ -827,33 +832,15 @@ fn restore_selected_from_blocks(
             let _ = fs::create_dir_all(parent);
         }
 
-        let mut output = match File::create(&dest_file) {
-            Ok(f) => f,
+        match write_from_blocks(&dest_file, &file_blocks.blocks, &block_dirs, encryption_key, is_compressed) {
+            Ok(()) => {
+                total += file_blocks.size;
+                count += 1;
+            }
             Err(e) => {
-                let _ = tx.send(format!("Erro ao criar {}: {}", rel_path, e));
-                errors += 1;
-                continue;
-            }
-        };
-
-        let mut ok = true;
-        for hash in &file_blocks.blocks {
-            let written = read_verified_block(&block_dirs, hash, encryption_key, is_compressed)
-                .and_then(|data| output.write_all(&data).map_err(|e| e.to_string()));
-            if let Err(e) = written {
                 let _ = tx.send(format!("⚠ {} (arquivo: {})", e, rel_path));
-                ok = false;
-                break;
+                errors += 1;
             }
-        }
-
-        if ok {
-            total += file_blocks.size;
-            count += 1;
-        } else {
-            errors += 1;
-            drop(output);
-            let _ = fs::remove_file(&dest_file);
         }
     }
 
@@ -1298,9 +1285,12 @@ fn restore_selected_from_zip(
             let _ = fs::create_dir_all(parent);
         }
 
-        let mut outfile = File::create(&dest_path).map_err(|e| e.to_string())?;
-        let copied = std::io::copy(&mut entry, &mut outfile).map_err(|e| e.to_string())?;
-        total += copied;
+        let part = part_path(&dest_path);
+        let written = File::create(&part)
+            .and_then(|mut outfile| std::io::copy(&mut entry, &mut outfile))
+            .map_err(|e| format!("Erro ao extrair {:?}: {}", name, e));
+        total += *written.as_ref().unwrap_or(&0);
+        finish_part(&part, &dest_path, written.map(|_| ()))?;
         count += 1;
     }
 

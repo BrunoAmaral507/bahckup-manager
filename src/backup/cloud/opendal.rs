@@ -7,8 +7,8 @@ use super::{cloud_path, ProgressReader};
 /// Cria o operador OpenDAL do perfil, já com repetição automática para erros temporários.
 /// Sem isso, um único 500/429 do provedor (o Google Drive devolve 500 "Unknown Error" de vez
 /// em quando) derrubava o envio ou a restauração inteira.
-pub fn setup_opendal(cloud: &CloudSettings) -> Result<Operator, String> {
-    let op = build_operator(cloud)?;
+pub async fn setup_opendal(cloud: &CloudSettings) -> Result<Operator, String> {
+    let op = build_operator(cloud).await?;
     Ok(op.layer(
         opendal::layers::RetryLayer::new()
             .with_jitter()
@@ -16,7 +16,7 @@ pub fn setup_opendal(cloud: &CloudSettings) -> Result<Operator, String> {
     ))
 }
 
-fn build_operator(cloud: &CloudSettings) -> Result<Operator, String> {
+async fn build_operator(cloud: &CloudSettings) -> Result<Operator, String> {
     match cloud.provider {
         CloudProvider::S3 => {
             let builder = S3::default()
@@ -41,7 +41,10 @@ fn build_operator(cloud: &CloudSettings) -> Result<Operator, String> {
             } else {
                 format!("ftp://{}", cloud.host)
             };
+            let (mut session, root) = super::ftp::connect(cloud, false).await?;
+            let _ = session.quit().await;
             let builder = opendal::services::Ftp::default()
+                .root(&root)
                 .endpoint(&ftp_endpoint)
                 .user(&cloud.access_key)
                 .password(&cloud.secret_key);
@@ -51,6 +54,11 @@ fn build_operator(cloud: &CloudSettings) -> Result<Operator, String> {
     }
 }
 
+/// S3 takes at most 10,000 parts per file, so big files need bigger parts.
+fn chunk_size(file_size: u64) -> usize {
+    file_size.div_ceil(9_000).max(8 * 1024 * 1024) as usize
+}
+
 pub async fn stream_blocks(
     cloud: &CloudSettings,
     mut block_rx: tokio::sync::mpsc::Receiver<(String, Vec<u8>)>,
@@ -58,7 +66,7 @@ pub async fn stream_blocks(
     msg_progress: String,
     cloud_folder_name: &str,
 ) -> Result<(), String> {
-    let op = setup_opendal(cloud)?;
+    let op = setup_opendal(cloud).await?;
     let mut count = 0;
     while let Some((hash, data)) = block_rx.recv().await {
         let remote_path = cloud_path(cloud_folder_name, &format!("blocks/{}", hash));
@@ -84,7 +92,7 @@ pub async fn upload(
     let cloud_folder_name = ctx.cloud_folder;
     let job_id = ctx.job_id;
     
-    let op = setup_opendal(cloud)?;
+    let op = setup_opendal(cloud).await?;
     // Google Drive: arquivos grandes vão em pedaços (ver gdrive.rs); criado sob demanda.
     let mut gdrive_uploader: Option<super::gdrive::ResumableUploader> = None;
     // Arquivos que não puderam ser enviados; devolvidos para o job virar "PARTIAL".
@@ -115,7 +123,7 @@ pub async fn upload(
             }
         } else {
             let mut writer = op.writer_with(&remote_path)
-                .chunk(8 * 1024 * 1024)
+                .chunk(chunk_size(total_size))
                 .await
                 .map_err(|e| format!("Erro no writer: {}", e))?;
             
@@ -188,7 +196,7 @@ pub async fn upload(
                     }
                 };
                 let total_size = local_file.metadata().await.map_err(|e| e.to_string())?.len();
-                let mut writer = match op.writer_with(&remote_path).chunk(8 * 1024 * 1024).await {
+                let mut writer = match op.writer_with(&remote_path).chunk(chunk_size(total_size)).await {
                     Ok(w) => w,
                     Err(e) => {
                         let _ = ctx.tx.send(format!("Aviso: Falha ao criar arquivo remoto '{}': {}", remote_path, e));
@@ -233,4 +241,17 @@ pub async fn upload(
         let _ = tx.send(locale.msg_cloud_upload_success.to_string());
     }
     Ok(failures)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_file_size_fits_in_the_s3_part_limit() {
+        for size in [0, 1, 78 << 30, 200 << 30, 5u64 << 40] {
+            let chunk = super::chunk_size(size) as u64;
+            assert!(size.div_ceil(chunk) <= 10_000, "{} bytes", size);
+            assert!(chunk <= 5 << 30, "a part cannot pass 5 GiB");
+        }
+        assert_eq!(super::chunk_size(1 << 30), 8 << 20, "ordinary files keep the 8 MiB part");
+    }
 }

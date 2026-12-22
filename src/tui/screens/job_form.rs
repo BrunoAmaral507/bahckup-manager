@@ -19,6 +19,14 @@ fn chave_em_uso(app: &App) -> String {
     }
 }
 
+fn save_and_close(app: &mut App, edit_index: Option<usize>, locale: &crate::i18n::Locale) {
+    if app.save_job_form(edit_index) {
+        app.sync_selected_jobs();
+        app.show_toast(locale.msg_save_success);
+        app.screen = Screen::Dashboard;
+    }
+}
+
 pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usize>) {
     let locale = crate::i18n::get_locale(&app.config.global_settings.language);
     // Fora da edição de texto, onde Ctrl+O não tem outro uso.
@@ -30,10 +38,7 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
         if code == KeyCode::F(2) {
             app.apply_job_input();
             app.job.editing = false;
-            app.save_job_form(edit_index);
-            app.sync_selected_jobs();
-            app.show_toast(locale.msg_save_success);
-            app.screen = Screen::Dashboard;
+            save_and_close(app, edit_index, locale);
             return;
         }
         match code {
@@ -142,10 +147,7 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
             }
 
             KeyCode::F(2) => {
-                app.save_job_form(edit_index);
-                app.sync_selected_jobs();
-                app.show_toast(locale.msg_save_success);
-                app.screen = Screen::Dashboard;
+                save_and_close(app, edit_index, locale);
             }
             KeyCode::Char('g') | KeyCode::Char('G') if modifiers.contains(KeyModifiers::CONTROL) => {
                 match app.current_job_field() {

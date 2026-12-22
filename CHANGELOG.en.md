@@ -2,6 +2,32 @@
 
 [Português](CHANGELOG.md) · **English**
 
+## Unreleased
+
+Data loss fixes. Update as soon as you can.
+
+**Check after updating**
+
+- **If you ever set or changed the Secrets Recovery Passphrase,** open Settings and the cloud profiles and see whether the encryption key and the passwords are still there. A bug could make them unreadable, and **Blocks** backups went on unencrypted. Backups now stop until you type everything again: start with the encryption key.
+- **The first backup of each Incremental, Smart Full or Blocks job** copies or checks everything again, once. For Incremental, this rebuilds the base that retention may have deleted.
+- **On Windows, only the account that uses the program and administrators can access the data folder.** Other accounts on the same computer can no longer open the interface.
+
+**What changed**
+
+- Retention no longer applies to **Incremental** mode: it deleted the first backup, the only copy of the files that never changed. Disk use now grows; delete old copies by hand or use Blocks mode.
+- A restore that fails (wrong password, damaged file, network) leaves the current files as they were.
+- Opening and confirming a Settings field without changing it no longer replaces the encryption key or the Telegram token.
+- A source with no files, such as a disk that was not mounted, is now an error, and a backup interrupted halfway no longer counts as a backup. Both could push the good ones out of retention.
+- Changing the destination, name or cloud of a job makes a complete backup in the new place. Before, the job could answer "no changes" and leave the destination empty.
+- Block cleanup deletes nothing if it cannot read every backup, and keeps the blocks that another computer or destination uses in the same cloud folder.
+- Blocks that disappeared from the cloud, or stayed in another account, are sent again.
+- A job with a dot in its name (`site.com`) in zip format no longer writes to the same file every time. The form refuses a repeated name, retention 0 and an invalid cron expression, and accepts the usual 5-field cron (`0 3 * * *`).
+- If `config.json` cannot be read, the program says so instead of erasing every job.
+- **FTP:** accounts that do not start in `/` can restore what they sent, and nested folders work in Blocks mode.
+- **Google Drive:** uploads longer than an hour no longer fail. **S3:** files above 78 GB are accepted.
+- After unlocking the secrets on another computer, the daemon resumes with the right key.
+- **Windows:** other accounts on the computer can no longer change the jobs that the service runs as SYSTEM.
+
 ## 1.0.1 — 2026-12
 
 Updating from the program is simpler on Linux.

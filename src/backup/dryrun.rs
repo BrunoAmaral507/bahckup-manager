@@ -2,7 +2,6 @@ use crate::models::JobConfig;
 use std::path::Path;
 use std::collections::HashMap;
 use crate::backup::utils::{scan_directory, FileCatalog};
-use std::fs;
 
 #[derive(Debug, Clone)]
 pub struct DryRunReport {
@@ -16,19 +15,15 @@ pub struct DryRunReport {
 
 pub fn run_dry_run(
     job: &JobConfig,
+    global_settings: &crate::models::GlobalSettings,
+    profiles: &[crate::models::CloudProfile],
 ) -> Result<DryRunReport, String> {
     if !Path::new(&job.source_path).exists() {
         return Err(format!("Origem inacessível: {}", job.source_path));
     }
 
-    let catalog_path = crate::system::get_data_dir().join(format!("catalog_{}.json", job.job_id));
-    let mut old_catalog = FileCatalog::default();
-    
-    if let Ok(data) = fs::read_to_string(&catalog_path) {
-        if let Ok(parsed) = serde_json::from_str(&data) {
-            old_catalog = parsed;
-        }
-    }
+    let target = crate::backup::job_target(job, global_settings, profiles);
+    let old_catalog = FileCatalog::load(&job.job_id, &target).unwrap_or_default();
 
     // M3: Usar helper centralizado
     let exclude_set = crate::backup::utils::build_exclude_set(&job.exclude_rules);

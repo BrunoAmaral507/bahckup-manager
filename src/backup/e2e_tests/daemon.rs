@@ -45,6 +45,52 @@ fn gravar(jobs: Vec<crate::models::JobConfig>, dest: &std::path::Path) -> AppCon
     config
 }
 
+/// The daemon starts with locked secrets and the user unlocks them: the backup must use the
+/// real key, not the blank one it had in memory.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn daemon_reloads_the_key_after_the_secrets_are_unlocked() {
+    let Some(dir) = isolated_data_dir_or_skip("daemon_unlock") else { return };
+    let _lock = config_lock();
+    let _snap = ConfigSnapshot::take(&dir);
+    let _db = db_lock();
+    let w = workdir();
+    let src = make_source(w.path());
+    let dest = w.path().join("destino");
+    let mut j = job("DaemonDestrava", &src, &dest, BackupMode::DeduplicatedBlock, BackupFormat::Folder);
+    let _c = CatalogGuard(j.job_id.clone());
+    j.encryption_key = "chave-do-job".into();
+    j.next_backup_time = Some(chrono::Utc::now());
+    let config = gravar(vec![j.clone()], &dest);
+
+    let key_path = dir.join("secrets.key");
+    let good_key = std::fs::read(&key_path).unwrap();
+    std::fs::write(&key_path, b"locked").unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let daemon = tokio::spawn(crate::engine::start(crate::secrets::strip_for_write(&config), tx));
+    let locked = esperar_mensagem(&mut rx, "não puderam ser abertos", Duration::from_secs(20)).await;
+    std::fs::write(&key_path, good_key).unwrap();
+    let started = esperar_mensagem(&mut rx, "Iniciando backup para o job: DaemonDestrava", Duration::from_secs(20)).await;
+    let logs = {
+        let id = j.job_id.clone();
+        let mut logs = vec![];
+        for _ in 0..20 {
+            let id = id.clone();
+            logs = tokio::task::spawn_blocking(move || logs_for(&id, 1)).await.unwrap();
+            if !logs.is_empty() { break; }
+        }
+        logs
+    };
+    encerrar(daemon).await;
+
+    locked.unwrap_or_else(|v| panic!("the daemon did not pause: {:?}", v));
+    started.unwrap_or_else(|v| panic!("the daemon did not resume: {:?}", v));
+    assert_eq!(logs[0].status, "SUCCESS");
+    let snap = &snapshots(&dest, &j)[0];
+    assert!(restore(snap, &w.path().join("plain"), None, false).is_err(), "the backup was written unencrypted");
+    restore(snap, &w.path().join("ok"), derive("chave-do-job").as_ref(), false).unwrap();
+}
+
 /// Espera até `prazo` por uma mensagem do daemon que contenha `trecho`. Devolve tudo o
 /// que chegou, para a mensagem de falha ser útil.
 async fn esperar_mensagem(

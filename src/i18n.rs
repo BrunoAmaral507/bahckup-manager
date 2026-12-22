@@ -206,6 +206,9 @@ pub struct Locale {
     // Messages / Toasts
     pub msg_save_success: &'static str,
     pub msg_update_temp: &'static str,
+    pub msg_retention_zero: &'static str,
+    pub msg_duplicate_job_name: &'static str,
+    pub msg_invalid_cron: &'static str,
     pub msg_restore_success: &'static str,
     pub msg_restore_error: &'static str,
     pub msg_verify_start: &'static str,
@@ -530,6 +533,9 @@ pub const PT_BR: Locale = Locale {
     // Messages / Toasts
     msg_save_success: "Salvo com sucesso!",
     msg_update_temp: "Atualizado temporariamente.",
+    msg_retention_zero: "Não salvo: a retenção precisa ser 1 ou mais (0 apagaria todos os backups).",
+    msg_duplicate_job_name: "Não salvo: já existe uma tarefa com esse nome.",
+    msg_invalid_cron: "Não salvo: expressão cron inválida. Exemplo: 0 3 * * * (todo dia às 03:00).",
     msg_restore_success: "✓ Restauração finalizada:",
     msg_restore_error: "✗ Erro na restauração:",
     msg_verify_start: "Iniciando verificação de integridade...",
@@ -850,6 +856,9 @@ pub const EN: Locale = Locale {
     // Messages / Toasts
     msg_save_success: "Saved successfully!",
     msg_update_temp: "Temporarily updated.",
+    msg_retention_zero: "Not saved: retention must be 1 or more (0 would delete every backup).",
+    msg_duplicate_job_name: "Not saved: another job already has this name.",
+    msg_invalid_cron: "Not saved: invalid cron expression. Example: 0 3 * * * (every day at 03:00).",
     msg_restore_success: "✓ Restore finished:",
     msg_restore_error: "✗ Restore error:",
     msg_verify_start: "Starting integrity check...",

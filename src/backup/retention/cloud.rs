@@ -1,7 +1,5 @@
 use crate::models::{JobConfig, CloudSettings, CloudProvider};
-use russh::client;
 use russh_sftp::client::SftpSession;
-use std::sync::Arc;
 
 pub fn parse_date_from_name(name: &str, job_name: &str, tz_setting: &str, cloud_folder_name: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let clean_name = name.trim_start_matches('/');
@@ -103,23 +101,7 @@ pub async fn get_cloud_backups(
     let prefix = format!("{}_", job.name);
 
     if matches!(cloud.provider, CloudProvider::Sftp) {
-        let config = Arc::new(client::Config::default());
-        let sh = crate::backup::cloud::SftpClientHandler { host: cloud.host.clone() };
-        let endpoint = if cloud.port > 0 { format!("{}:{}", cloud.host, cloud.port) } else { format!("{}:22", cloud.host) };
-        
-        let connect_future = client::connect(config, endpoint, sh);
-        let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => return Err(format!("Falha na conexão SFTP: {}", e)),
-            Err(_) => return Err("Timeout ao conectar ao servidor SFTP (30s)".to_string()),
-        };
-        if !session.authenticate_password(&cloud.access_key, &cloud.secret_key).await.map_err(|e| e.to_string())?.success() {
-            return Err("Falha na autenticação SFTP".to_string());
-        }
-        
-        let channel = session.channel_open_session().await.map_err(|e| e.to_string())?;
-        channel.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
-        let sftp = SftpSession::new(channel.into_stream()).await.map_err(|e| e.to_string())?;
+        let sftp = crate::backup::cloud::sftp::connect(cloud).await?;
 
         let read_path = if cloud_folder_name.is_empty() { ".".to_string() } else { format!("./{}", cloud_folder_name) };
         if let Ok(entries) = sftp.read_dir(&read_path).await {
@@ -138,7 +120,7 @@ pub async fn get_cloud_backups(
     }
 
     // SFTP já retornou acima; os demais usam o mesmo operador (com repetição) do envio.
-    let op = crate::backup::cloud::setup_opendal(cloud)?;
+    let op = crate::backup::cloud::setup_opendal(cloud).await?;
 
     let list_path = if cloud_folder_name.is_empty() {
         "/".to_string()

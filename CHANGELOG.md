@@ -2,6 +2,32 @@
 
 **Português** · [English](CHANGELOG.en.md)
 
+## Não publicado
+
+Correções de perda de dados. Atualize o quanto antes.
+
+**Confira depois de atualizar**
+
+- **Se você já definiu ou trocou a Senha de Recuperação de Segredos,** abra as Configurações e os perfis de nuvem e veja se a chave de criptografia e as senhas continuam lá. Um erro podia deixá-las ilegíveis, e os backups do modo **Blocos** seguiam sem criptografia. Agora os backups param até você digitar tudo de novo: comece pela chave de criptografia.
+- **O primeiro backup de cada tarefa Incremental, Completo Inteligente ou Blocos** copia ou confere tudo de novo, uma única vez. No Incremental, isso refaz a base que a retenção pode ter apagado.
+- **No Windows, só a conta que usa o programa e os administradores acessam a pasta de dados.** Outras contas do mesmo computador deixam de abrir a interface.
+
+**O que mudou**
+
+- A retenção não se aplica mais ao modo **Incremental**: ela apagava o primeiro backup, a única cópia dos arquivos que nunca mudaram. O espaço ocupado passa a crescer; apague as cópias antigas à mão ou use o modo Blocos.
+- Uma restauração que falha (senha errada, arquivo danificado, rede) deixa os arquivos atuais como estavam.
+- Abrir e confirmar um campo das Configurações sem mudar nada não troca mais a chave de criptografia nem o token do Telegram.
+- Origem sem nenhum arquivo, como um disco que não foi montado, agora é erro, e um backup interrompido no meio não conta mais como backup. Os dois podiam empurrar os bons para fora da retenção.
+- Trocar o destino, o nome ou a nuvem de uma tarefa faz um backup completo no lugar novo. Antes, a tarefa podia responder "nenhuma alteração" e deixar o destino vazio.
+- A limpeza de blocos não apaga nada se não conseguir ler todos os backups, e respeita os blocos que outro computador ou outro destino usa na mesma pasta da nuvem.
+- Blocos que sumiram da nuvem, ou que ficaram em outra conta, são enviados de novo.
+- Tarefa com ponto no nome (`site.com`) em zip não grava mais sempre no mesmo arquivo. O formulário recusa nome repetido, retenção 0 e expressão cron inválida, e aceita o cron comum de 5 campos (`0 3 * * *`).
+- Se o `config.json` não puder ser lido, o programa avisa em vez de apagar todas as tarefas.
+- **FTP:** contas que não começam em `/` restauram o que enviaram, e pastas aninhadas funcionam no modo Blocos.
+- **Google Drive:** envios de mais de uma hora não falham mais. **S3:** arquivos acima de 78 GB são aceitos.
+- Depois de desbloquear os segredos em outro computador, o daemon volta com a chave certa.
+- **Windows:** outras contas do computador não conseguem mais mudar as tarefas que o serviço executa como SYSTEM.
+
 ## 1.0.1 — 2026-12
 
 A atualização pelo programa ficou mais simples no Linux.

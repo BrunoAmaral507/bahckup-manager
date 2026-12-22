@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -26,7 +26,8 @@ pub struct ResumableUploader<'a> {
     cloud: &'a CloudSettings,
     op: &'a opendal::Operator,
     client: reqwest::Client,
-    token: Option<String>,
+    /// Access token and when it was obtained.
+    token: Option<(String, Instant)>,
     /// Caminho da pasta ("a/b") → id no Drive; evita refazer a busca a cada arquivo.
     folder_ids: HashMap<String, String>,
 }
@@ -63,10 +64,21 @@ impl<'a> ResumableUploader<'a> {
             file.seek(SeekFrom::Start(offset)).await.map_err(|e| e.to_string())?;
             file.read_exact(&mut buffer[..len]).await.map_err(|e| format!("Erro ao ler '{}': {}", local_path.display(), e))?;
 
+            let token = match self.access_token().await {
+                Ok(token) => token,
+                Err(e) => {
+                    failures += 1;
+                    if failures > MAX_RETRIES {
+                        return Err(e);
+                    }
+                    backoff(failures).await;
+                    continue;
+                }
+            };
             let end = offset + len as u64 - 1;
             let result = self.client
                 .put(&session)
-                .bearer_auth(self.token.as_deref().unwrap_or_default())
+                .bearer_auth(&token)
                 .header("Content-Length", len.to_string())
                 .header("Content-Range", format!("bytes {}-{}/{}", offset, end, total))
                 .body(buffer[..len].to_vec())
@@ -90,9 +102,7 @@ impl<'a> ResumableUploader<'a> {
                     }
                     backoff(failures).await;
                     if status == 401 {
-                        // Token vence em ~1h; envios longos precisam renová-lo.
                         self.token = None;
-                        self.access_token().await?;
                     }
                     if status == 404 {
                         // Sessão expirada (dura ~1 semana, mas pode cair): recomeça do zero.
@@ -121,8 +131,10 @@ impl<'a> ResumableUploader<'a> {
     }
 
     async fn access_token(&mut self) -> Result<String, String> {
-        if let Some(t) = &self.token {
-            return Ok(t.clone());
+        if let Some((token, obtained)) = &self.token {
+            if token_is_fresh(*obtained, Instant::now()) {
+                return Ok(token.clone());
+            }
         }
         let body = format!(
             "client_id={}&client_secret={}&refresh_token={}&grant_type=refresh_token",
@@ -147,7 +159,7 @@ impl<'a> ResumableUploader<'a> {
             .and_then(|v| v.as_str())
             .ok_or("Resposta do Google sem access_token")?
             .to_string();
-        self.token = Some(token.clone());
+        self.token = Some((token.clone(), Instant::now()));
         Ok(token)
     }
 
@@ -258,7 +270,24 @@ fn confirmed_offset(res: &reqwest::Response) -> Option<u64> {
     Some(last + 1)
 }
 
+/// Google's tokens last about 1 h; renew before that, or the file after it is refused.
+fn token_is_fresh(obtained: Instant, now: Instant) -> bool {
+    now.duration_since(obtained) < Duration::from_secs(50 * 60)
+}
+
 async fn backoff(attempt: u32) {
     let secs = 1u64 << attempt.min(5); // 2, 4, 8, 16, 32 s
     tokio::time::sleep(Duration::from_secs(secs)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_token_is_renewed_before_it_expires() {
+        let start = Instant::now();
+        assert!(token_is_fresh(start, start + Duration::from_secs(49 * 60)));
+        assert!(!token_is_fresh(start, start + Duration::from_secs(51 * 60)));
+    }
 }

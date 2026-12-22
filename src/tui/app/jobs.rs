@@ -226,7 +226,37 @@ impl App {
         self.enforce_zip_cloud_staging();
     }
 
-    pub fn save_job_form(&mut self, edit_index: Option<usize>) {
+    /// What stops the form from being saved, if anything.
+    fn job_form_problem(&self, edit_index: Option<usize>) -> Option<&'static str> {
+        let locale = crate::i18n::get_locale(&self.config.global_settings.language);
+        let data = &self.job.data;
+        let current = edit_index.and_then(|i| self.config.jobs.get(i));
+        // Two jobs with one name treat each other's backups as their own, and retention deletes
+        // them. A job that already had a repeated name can still be edited.
+        let renamed = current.is_none_or(|j| j.name != data.name);
+        let taken = self.config.jobs.iter().enumerate()
+            .any(|(i, j)| Some(i) != edit_index && j.name.to_lowercase() == data.name.to_lowercase());
+        if renamed && taken {
+            return Some(locale.msg_duplicate_job_name);
+        }
+        if data.schedule_mode == crate::models::ScheduleMode::Cron && crate::models::parse_cron(&data.cron_expression).is_none() {
+            return Some(locale.msg_invalid_cron);
+        }
+        if !data.use_global_limit
+            && data.retention_mode == crate::models::RetentionMode::Simple
+            && data.retention_limit.trim().parse::<u32>() == Ok(0)
+        {
+            return Some(locale.msg_retention_zero);
+        }
+        None
+    }
+
+    /// Saves the form. Returns `false`, with the reason in a toast, when it cannot be saved.
+    pub fn save_job_form(&mut self, edit_index: Option<usize>) -> bool {
+        if let Some(problem) = self.job_form_problem(edit_index) {
+            self.show_toast(problem);
+            return false;
+        }
         self.enforce_zip_cloud_staging();
 
         // H27: parse::<u32>().unwrap_or(default) escondia erro de digitação do usuário —
@@ -303,6 +333,7 @@ impl App {
         if !invalid_fields.is_empty() {
             self.show_toast(&format!("Aviso: valor inválido em {} — usando padrão.", invalid_fields.join(", ")));
         }
+        true
     }
 
     pub fn apply_job_toggle(&mut self, reverse: bool) {

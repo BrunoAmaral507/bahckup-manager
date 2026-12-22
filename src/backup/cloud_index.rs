@@ -83,6 +83,15 @@ impl SharedCloudIndex {
         }
     }
 
+    /// Forgets the blocks that are not in `remote`: the account may have been changed or the
+    /// folder emptied since the index was written.
+    pub fn keep_only(&self, remote: &HashSet<String>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = guard.by_scope.get_mut(&self.scope) {
+            known.retain(|hash| remote.contains(hash));
+        }
+    }
+
     pub fn has_block(&self, hash: &str) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.has_block(&self.scope, hash)

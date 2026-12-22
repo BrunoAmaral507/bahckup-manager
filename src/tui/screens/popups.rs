@@ -482,7 +482,7 @@ pub fn handle_unlock_secrets_keys(app: &mut App, key: KeyEvent) {
         KeyCode::Enter => {
             let passphrase = app.unlock_secrets.input.clone();
             let data_dir = crate::system::get_data_dir();
-            match crate::secrets::unlock_with_passphrase(&mut app.config, &data_dir, &crate::secrets::DekCache::new(), &passphrase) {
+            match crate::secrets::unlock_with_passphrase(&mut app.config, &data_dir, crate::models::secrets_cache(), &passphrase) {
                 Ok(()) => {
                     app.unlock_secrets = crate::tui::app::UnlockSecretsState::default();
                     let next = app.post_unlock_screen();
@@ -562,7 +562,7 @@ pub fn handle_set_recovery_passphrase_keys(app: &mut App, key: KeyEvent) {
                     return;
                 }
             };
-            match crate::secrets::set_recovery_passphrase(&app.config, &data_dir, &crate::secrets::DekCache::new(), &passphrase) {
+            match crate::secrets::set_recovery_passphrase(&app.config, &data_dir, crate::models::secrets_cache(), &passphrase) {
                 Ok(()) => {
                     // A DEK mudou (rotação) — toca config.json (sem alterar nenhum campo)
                     // só para avançar o mtime, já que engine.rs/tui/dashboard.rs recarregam

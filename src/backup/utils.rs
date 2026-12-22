@@ -10,6 +10,75 @@ pub struct FileCatalog {
     /// conta como mudança, mesmo com os arquivos iguais.
     #[serde(default)]
     pub variante: String,
+    /// Where that backup went (see `job_target`). A new destination, job name or cloud has none
+    /// of the files yet, even if the source did not change. Catalogs from older versions have
+    /// this blank, so the first backup after the update copies everything once.
+    #[serde(default)]
+    pub target: String,
+}
+
+impl FileCatalog {
+    /// The catalog of the last backup of `job_id`, or `None` when there is none for `target`.
+    pub fn load(job_id: &str, target: &str) -> Option<Self> {
+        let data = fs::read_to_string(crate::system::get_data_dir().join(format!("catalog_{}.json", job_id))).ok()?;
+        serde_json::from_str::<Self>(&data).ok().filter(|c| c.target == target)
+    }
+}
+
+/// Start of the name of a backup still being written. It never matches a job name plus date, so
+/// retention and restore ignore what a shutdown left halfway.
+pub const PARTIAL_PREFIX: &str = ".parcial-";
+
+/// Deletes what interrupted backups of this job left in the destination.
+pub fn remove_partial_backups(base_dest: &Path, job_name: &str) {
+    let Ok(entries) = fs::read_dir(base_dest) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.strip_prefix(PARTIAL_PREFIX).is_some_and(|n| backup_belongs_to_job(n, job_name)) {
+            remove_any(&entry.path());
+        }
+    }
+}
+
+pub fn remove_any(path: &Path) {
+    let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+}
+
+/// Gives a finished backup its real name. Retries because an antivirus or indexer may still
+/// hold a file inside it for a moment.
+pub async fn publish_backup(partial: &Path, final_path: &Path) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..10 {
+        match fs::rename(partial, final_path) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    Err(format!("Não foi possível concluir o backup em {:?}: {}", final_path, last))
+}
+
+/// Sibling of `dest` where a restored file is written before it replaces `dest`.
+pub fn part_path(dest: &Path) -> PathBuf {
+    dest.with_file_name(format!(".bahman-{}.part", std::process::id()))
+}
+
+/// Replaces `dest` with `part` if `written` is Ok; otherwise deletes `part` and leaves the
+/// existing file alone.
+pub fn finish_part(part: &Path, dest: &Path, written: Result<(), String>) -> Result<(), String> {
+    let result = written.and_then(|_| {
+        // Keep following a link and keep the mode, as writing over the file did.
+        let target = if dest.is_symlink() { fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf()) } else { dest.to_path_buf() };
+        #[cfg(unix)]
+        if let Ok(meta) = fs::metadata(&target) {
+            let _ = fs::set_permissions(part, meta.permissions());
+        }
+        fs::rename(part, &target).map_err(|e| format!("Erro ao gravar {:?}: {}", dest, e))
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(part);
+    }
+    result
 }
 
 /// Verifica se `name` (arquivo/pasta na pasta de destino) pertence a `job_name`, exigindo
@@ -316,6 +385,23 @@ pub fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_backups_are_invisible_and_only_this_jobs_are_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let mine = format!("{}Docs_20260101_120000", PARTIAL_PREFIX);
+        let other = format!("{}Docs_2_20260101_120000", PARTIAL_PREFIX);
+        fs::create_dir(d.path().join(&mine)).unwrap();
+        fs::write(d.path().join(&other), b"x").unwrap();
+        fs::create_dir(d.path().join("Docs_20260101_110000")).unwrap();
+        assert!(!backup_belongs_to_job(&mine, "Docs"));
+
+        remove_partial_backups(d.path(), "Docs");
+
+        assert!(!d.path().join(&mine).exists());
+        assert!(d.path().join(&other).exists());
+        assert!(d.path().join("Docs_20260101_110000").exists());
+    }
 
     #[test]
     fn format_size_bytes() {

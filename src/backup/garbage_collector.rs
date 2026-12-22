@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::collections::HashSet;
 use crate::backup::deduplication::BlockManifest;
-use crate::models::{CloudSettings, CloudProvider};
+use crate::models::CloudSettings;
 
 /// O Garbage Collector percorre todos os manifests ativos no destino
 /// e remove os blocos físicos que não estão mais sendo referenciados.
@@ -34,36 +34,21 @@ pub async fn run_garbage_collector(
     }
 
     // 1. Mapear todos os hashes de blocos que ainda são úteis
-    let mut active_hashes = HashSet::new();
-    let mut manifest_count = 0;
-
-    if let Ok(entries) = fs::read_dir(base_dest) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
-                let name = path.file_name().unwrap().to_string_lossy();
-                if name.ends_with(".manifest.json") {
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        if let Ok(manifest) = serde_json::from_str::<BlockManifest>(&content) {
-                            manifest_count += 1;
-                            for file in manifest.files.values() {
-                                for hash in &file.blocks {
-                                    active_hashes.insert(hash.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+    let (active_hashes, local_manifests) = match local_active_hashes(base_dest) {
+        Ok(found) => found,
+        Err(e) => {
+            let msg = format!("GC cancelado, nenhum bloco foi apagado: {}", e);
+            let _ = tx.send(msg.clone());
+            return Err(msg);
         }
-    }
+    };
 
-    if manifest_count == 0 {
+    if local_manifests.is_empty() {
         let _ = tx.send("Nenhum manifest encontrado. GC ignorado para evitar deleção acidental.".to_string());
         return Ok(());
     }
 
-    let _ = tx.send(format!("GC: Encontrados {} manifests ativos com {} blocos únicos referenciados.", manifest_count, active_hashes.len()));
+    let _ = tx.send(format!("GC: Encontrados {} manifests ativos com {} blocos únicos referenciados.", local_manifests.len(), active_hashes.len()));
 
     // 2. Varredura e deleção de blocos órfãos (local)
     let mut deleted_count = 0;
@@ -113,32 +98,21 @@ pub async fn run_garbage_collector(
             }
 
             if !remote_orphans.is_empty() {
-                let remote_orphans_vec: Vec<String> = remote_orphans.into_iter().collect();
                 let _ = tx.send(format!(
-                    "GC Nuvem: Removendo {} blocos órfãos via {:?}...",
-                    remote_orphans_vec.len(),
+                    "GC Nuvem: verificando {} blocos órfãos via {:?}...",
+                    remote_orphans.len(),
                     cloud_cfg.provider,
                 ));
-
-                let cloud_result = delete_orphan_blocks_cloud(cloud_cfg, &remote_orphans_vec, tx, cloud_folder).await;
-
-                match cloud_result {
-                    Ok(cloud_deleted) => {
-                        let _ = tx.send(format!(
-                            "GC Nuvem: {} blocos removidos com sucesso.",
-                            cloud_deleted,
-                        ));
-                        // Atualizar o cloud_index removendo os blocos deletados
-                        for hash in remote_orphans_vec {
+                match delete_remote_orphans(cloud_cfg, cloud_folder, &mut remote_orphans, &local_manifests, tx).await {
+                    Ok(deleted) => {
+                        let _ = tx.send(format!("GC Nuvem: {} blocos removidos com sucesso.", deleted.len()));
+                        for hash in deleted {
                             cloud_index.remove_block(&scope, &hash);
                         }
                         let _ = cloud_index.save(base_dest);
                     }
                     Err(e) => {
-                        let _ = tx.send(format!(
-                            "⚠ GC Nuvem: Falha parcial ao limpar blocos remotos: {}",
-                            e,
-                        ));
+                        let _ = tx.send(format!("⚠ GC Nuvem cancelado, nenhum bloco remoto foi apagado: {}", e));
                     }
                 }
             }
@@ -148,10 +122,89 @@ pub async fn run_garbage_collector(
     Ok(())
 }
 
+/// Blocks used by the manifests in `base_dest`, and the names of those manifests. Fails if any
+/// of them cannot be read: its blocks would look like orphans and be deleted.
+fn local_active_hashes(base_dest: &Path) -> Result<(HashSet<String>, HashSet<String>), String> {
+    let mut hashes = HashSet::new();
+    let mut names = HashSet::new();
+    for entry in fs::read_dir(base_dest).map_err(|e| format!("{:?}: {}", base_dest, e))? {
+        let path = entry.map_err(|e| format!("{:?}: {}", base_dest, e))?.path();
+        if !path.to_string_lossy().ends_with(".manifest.json") {
+            continue;
+        }
+        let content = fs::read(&path).map_err(|e| format!("{:?}: {}", path, e))?;
+        add_manifest_hashes(&content, &mut hashes).map_err(|e| format!("{:?}: {}", path, e))?;
+        names.extend(path.file_name().map(|n| n.to_string_lossy().to_string()));
+    }
+    Ok((hashes, names))
+}
+
+/// Deletes the remote `orphans` and returns the ones deleted. The remote folder may also hold
+/// backups of another PC or destination, so blocks used by its other manifests are kept, and
+/// nothing is deleted if one of them cannot be read.
+///
+/// shortcut: a backup another PC is sending right now has no manifest yet, so its blocks do not
+/// count; needs a lock in the remote folder if that ever happens in practice.
+async fn delete_remote_orphans(
+    cloud: &CloudSettings,
+    folder: &str,
+    orphans: &mut HashSet<String>,
+    local_manifests: &HashSet<String>,
+    tx: &tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<Vec<String>, String> {
+    use crate::backup::cloud::{cloud_path, Remote};
+    let remote = Remote::connect(cloud).await?;
+    let mut in_use = HashSet::new();
+    for name in remote.list(folder).await? {
+        if name.ends_with(".manifest.json") && !local_manifests.contains(&name) {
+            let content = remote.read(&cloud_path(folder, &name)).await.map_err(|e| format!("{}: {}", name, e))?;
+            add_manifest_hashes(&content, &mut in_use).map_err(|e| format!("{}: {}", name, e))?;
+        }
+    }
+    orphans.retain(|hash| !in_use.contains(hash));
+
+    let stored = remote.list(&cloud_path(folder, "blocks")).await?;
+    let mut deleted = Vec::new();
+    for hash in orphans.iter() {
+        if stored.contains(hash) {
+            if let Err(e) = remote.delete(&cloud_path(folder, &format!("blocks/{}", hash))).await {
+                let _ = tx.send(format!("GC Nuvem: Erro ao deletar {}: {}", hash, e));
+                continue;
+            }
+        }
+        deleted.push(hash.clone());
+    }
+    Ok(deleted)
+}
+
+fn add_manifest_hashes(content: &[u8], hashes: &mut HashSet<String>) -> Result<(), String> {
+    let manifest: BlockManifest = serde_json::from_slice(content).map_err(|e| e.to_string())?;
+    hashes.extend(manifest.files.into_values().flat_map(|f| f.blocks));
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn gc_deletes_nothing_when_one_manifest_cannot_be_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        make_block(base, "usado");
+        make_block(base, "so_do_ilegivel");
+        for i in 1..5 {
+            let mut files = BTreeMap::new();
+            files.insert("a.txt".to_string(), FileBlocks { size: 1, modified: 0, blocks: vec!["usado".to_string()] });
+            write_manifest(base, &format!("TestJob_2026010{}_120000", i), files);
+        }
+        fs::write(base.join("TestJob_20260105_120000.manifest.json"), b"{ cortado").unwrap();
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        assert!(run_garbage_collector(base, None, &tx, "").await.is_err());
+        assert!(base.join("blocks").join("so_do_ilegivel").exists());
+    }
     use crate::backup::deduplication::{BlockManifest, FileBlocks};
 
     fn write_manifest(base: &Path, backup_name: &str, files: BTreeMap<String, FileBlocks>) {
@@ -272,163 +325,4 @@ mod tests {
         assert!(base.join("blocks").join("bloco_compartilhado").exists());
         assert!(base.join("blocks").join("bloco_so_do_antigo").exists(), "bloco ainda referenciado por um manifest antigo nao deve ser apagado");
     }
-}
-
-/// Deleta blocos órfãos na nuvem via opendal (S3/FTP) ou russh (SFTP).
-/// Retorna a quantidade de blocos efetivamente deletados remotamente.
-async fn delete_orphan_blocks_cloud(
-    cloud: &CloudSettings,
-    orphan_hashes: &[String],
-    tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    cloud_folder: &str,
-) -> Result<usize, String> {
-    match cloud.provider {
-        CloudProvider::S3 | CloudProvider::GoogleDrive => delete_blocks_opendal(cloud, orphan_hashes, tx, cloud_folder).await,
-        CloudProvider::Ftp => delete_blocks_ftp(cloud, orphan_hashes, tx, cloud_folder).await,
-        CloudProvider::Sftp => delete_blocks_sftp(cloud, orphan_hashes, tx, cloud_folder).await,
-    }
-}
-
-/// Deleção via OpenDAL (S3, GDrive)
-async fn delete_blocks_opendal(
-    cloud: &CloudSettings,
-    orphan_hashes: &[String],
-    tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    cloud_folder: &str,
-) -> Result<usize, String> {
-    let op = crate::backup::cloud::setup_opendal(cloud)?;
-
-    let mut deleted = 0;
-    for (i, hash) in orphan_hashes.iter().enumerate() {
-        // H5: Usar cloud_folder no path remoto
-        let remote_path = if cloud_folder.is_empty() {
-            format!("blocks/{}", hash)
-        } else {
-            format!("{}/blocks/{}", cloud_folder, hash)
-        };
-        match op.delete(&remote_path).await {
-            Ok(_) => deleted += 1,
-            Err(e) => {
-                // 404/NotFound é OK (idempotente), outros erros são logados
-                let err_str = e.to_string();
-                if !err_str.contains("NotFound") && !err_str.contains("404") {
-                    let _ = tx.send(format!("GC S3: Erro ao deletar {}: {}", hash, err_str));
-                }
-            }
-        }
-        if (i + 1) % 100 == 0 {
-            let _ = tx.send(format!("GC S3: {}/{} blocos processados...", i + 1, orphan_hashes.len()));
-        }
-    }
-
-    Ok(deleted)
-}
-
-/// Deleção via FTP usando opendal
-async fn delete_blocks_ftp(
-    cloud: &CloudSettings,
-    orphan_hashes: &[String],
-    tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    cloud_folder: &str,
-) -> Result<usize, String> {
-    let op = crate::backup::cloud::setup_opendal(cloud)
-        .map_err(|e| format!("GC FTP: Erro ao criar operador: {}", e))?;
-
-    let mut deleted = 0;
-    for (i, hash) in orphan_hashes.iter().enumerate() {
-        let remote_path = if cloud_folder.is_empty() {
-            format!("blocks/{}", hash)
-        } else {
-            format!("{}/blocks/{}", cloud_folder, hash)
-        };
-        match op.delete(&remote_path).await {
-            Ok(_) => deleted += 1,
-            Err(e) => {
-                let err_str = e.to_string();
-                if !err_str.contains("NotFound") && !err_str.contains("404") {
-                    let _ = tx.send(format!("GC FTP: Erro ao deletar {}: {}", hash, err_str));
-                }
-            }
-        }
-        if (i + 1) % 100 == 0 {
-            let _ = tx.send(format!("GC FTP: {}/{} blocos processados...", i + 1, orphan_hashes.len()));
-        }
-    }
-
-    Ok(deleted)
-}
-
-/// Deleção via SFTP usando russh
-async fn delete_blocks_sftp(
-    cloud: &CloudSettings,
-    orphan_hashes: &[String],
-    tx: &tokio::sync::mpsc::UnboundedSender<String>,
-    cloud_folder: &str,
-) -> Result<usize, String> {
-    use std::sync::Arc;
-    use russh::client;
-    use russh_sftp::client::SftpSession;
-
-    let config = Arc::new(client::Config::default());
-    let sh = crate::backup::cloud::SftpClientHandler { host: cloud.host.clone() };
-    let endpoint = if cloud.port > 0 {
-        format!("{}:{}", cloud.host, cloud.port)
-    } else {
-        format!("{}:22", cloud.host)
-    };
-
-    let connect_future = client::connect(config, endpoint, sh);
-    let mut session = match tokio::time::timeout(std::time::Duration::from_secs(30), connect_future).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("GC SFTP: Erro de conexão: {}", e)),
-        Err(_) => return Err("GC SFTP: Timeout ao conectar (30s)".to_string()),
-    };
-
-    let auth_res = session
-        .authenticate_password(&cloud.access_key, &cloud.secret_key)
-        .await
-        .map_err(|e| format!("GC SFTP: Erro de autenticação: {}", e))?;
-
-    // B: authenticate_password agora retorna AuthResult (não mais bool direto).
-    if !auth_res.success() {
-        return Err("GC SFTP: Falha na autenticação".to_string());
-    }
-
-    let channel = session
-        .channel_open_session()
-        .await
-        .map_err(|e| format!("GC SFTP: Erro ao abrir canal: {}", e))?;
-
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .map_err(|e| format!("GC SFTP: Erro ao iniciar subsistema: {}", e))?;
-
-    let sftp = SftpSession::new(channel.into_stream())
-        .await
-        .map_err(|e| format!("GC SFTP: Erro ao criar sessão SFTP: {}", e))?;
-
-    let mut deleted = 0;
-    for (i, hash) in orphan_hashes.iter().enumerate() {
-        let remote_path = if cloud_folder.is_empty() {
-            format!("blocks/{}", hash)
-        } else {
-            format!("{}/blocks/{}", cloud_folder, hash)
-        };
-        match sftp.remove_file(&remote_path).await {
-            Ok(_) => deleted += 1,
-            Err(e) => {
-                let err_str = e.to_string();
-                // Arquivo já não existe é OK (idempotente)
-                if !err_str.contains("No such file") && !err_str.contains("not found") {
-                    let _ = tx.send(format!("GC SFTP: Erro ao deletar {}: {}", hash, err_str));
-                }
-            }
-        }
-        if (i + 1) % 100 == 0 {
-            let _ = tx.send(format!("GC SFTP: {}/{} blocos processados...", i + 1, orphan_hashes.len()));
-        }
-    }
-
-    Ok(deleted)
 }

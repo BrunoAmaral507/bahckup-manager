@@ -21,9 +21,10 @@ Eles conversam por dois caminhos:
 | Windows, instalado | `C:\Program Files\Bahckup Manager\data\` |
 | Windows, instalação anterior à subpasta `data\` | `C:\ProgramData\BahckupManager\` |
 | Linux | `~/.local/share/bahckup-manager` |
+| Windows, instalado fora de Arquivos de Programas | subpasta `data\` da instalação |
 | Portátil e `cargo run` | ao lado do executável |
 
-A ordem exata está em `escolher_pasta_de_dados` e `escolher_pasta_de_dados_unix` (`src/system.rs`). No Windows só a subpasta `data\` é gravável: o executável, que a tarefa agendada roda elevado, fica protegido.
+A ordem exata está em `escolher_pasta_de_dados` e `escolher_pasta_de_dados_unix` (`src/system.rs`). No Windows só a subpasta `data\` é gravável, e só pela conta que usa o programa, por administradores e pelo SYSTEM (`ProtegerPastas`, em `installer/setup.iss`): o executável, que a tarefa agendada roda elevado, fica protegido.
 
 | Arquivo | O que guarda |
 |---|---|
@@ -40,8 +41,10 @@ A ordem exata está em `escolher_pasta_de_dados` e `escolher_pasta_de_dados_unix
    - **Blocos (deduplicado)**: `deduplication.rs` corta os arquivos em blocos de 4 MB e grava só os novos em `blocks/`, mais um `.manifest.json` por backup.
    - **Completo, Completo Inteligente e Incremental**: zip ou pasta.
 5. O envio fica em `src/backup/cloud/`: OpenDAL para S3 e Google Drive, `suppaftp` para FTP e `russh` para SFTP.
-6. A retenção apaga os backups antigos (`src/backup/retention/`), e o coletor apaga os blocos que nenhum manifesto usa.
+6. A retenção apaga os backups antigos (`src/backup/retention/`), menos no Incremental, em que cada backup depende dos anteriores. O coletor apaga os blocos que nenhum manifesto usa, contando também os manifestos que outros computadores deixaram na mesma pasta da nuvem.
 7. O resultado vai para o histórico e para as notificações. Arquivos que não puderam ser lidos fazem o backup terminar como `PARTIAL`.
+
+Pastas e zips são gravados com o prefixo `.parcial-` e só ganham o nome final quando completos. O catálogo guarda para onde foi o backup: com outro destino, nome ou nuvem, tudo é copiado de novo.
 
 No **envio direto**, pastas e blocos sobem sem cópia local; a fila de blocos guarda no máximo uns 32 MB na memória.
 

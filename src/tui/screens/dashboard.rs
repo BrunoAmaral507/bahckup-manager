@@ -117,8 +117,10 @@ pub fn handle_dashboard_keys(app: &mut App, key: crossterm::event::KeyEvent) {
                             app.show_toast(locale.msg_dry_run_start);
                             let job = app.config.jobs[real_idx].clone();
                             let tx = app.dry_run_tx.clone();
+                            let global_settings = app.config.global_settings.clone();
+                            let profiles = app.config.cloud_profiles.clone();
                             std::thread::spawn(move || {
-                                let res = crate::backup::dryrun::run_dry_run(&job);
+                                let res = crate::backup::dryrun::run_dry_run(&job, &global_settings, &profiles);
                                 let _ = tx.send(res);
                             });
                         }

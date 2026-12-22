@@ -25,6 +25,23 @@ Use o Windows Terminal, o Alacritty ou outro terminal moderno. O Prompt de Coman
 
 O backup foi feito antes de uma troca de senha. Digite a senha antiga na tela de restauração.
 
+## Os backups pararam e o log diz que os segredos não puderam ser abertos
+
+- **Os segredos vieram de outro computador:** abra a interface e digite a Senha de Recuperação de Segredos.
+- **A senha certa não abre:** nas versões até a 1.0.1, trocar a senha de recuperação podia inutilizar os segredos guardados. Feche a pergunta com `Esc` e digite de novo a chave de criptografia, depois as credenciais da nuvem e o token de notificação. O daemon volta sozinho assim que o primeiro segredo é salvo, por isso comece pela chave. Use a mesma chave de antes, para os backups antigos continuarem abrindo.
+
+## A tarefa diz "Nenhum arquivo para copiar"
+
+A origem está vazia ou as exclusões tiram tudo. O caso mais comum é um disco externo ou de rede que não foi montado.
+
+## Dois computadores com a mesma nuvem
+
+Dê nomes diferentes às tarefas ou use uma pasta remota para cada computador. Com o mesmo nome na mesma pasta, a retenção de um apaga os backups do outro.
+
+## O programa diz que não conseguiu ler o `config.json`
+
+Ele não mexe no arquivo. Feche o que o estiver usando (sincronização, antivírus, editor) e abra de novo. Se o arquivo estiver danificado, renomeie-o para começar do zero.
+
 ## O seletor de pasta não abre no Linux
 
 Ele depende do `xdg-desktop-portal`. Aperte `Esc` para desistir e digite o caminho com `Enter`.
