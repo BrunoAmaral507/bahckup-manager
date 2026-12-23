@@ -215,8 +215,10 @@ pub fn render_form(f: &mut Frame, title: String, lines: Vec<Line>, selected: Ran
     let footer = wrap_footer(footer, inner.width as usize);
     // The selected field matters more than the keys: it always keeps a line.
     let footer_height = (footer.len() as u16).min(inner.height.saturating_sub(1));
-    let list = Rect { height: inner.height - footer_height, ..inner };
-    let keys = Rect { y: list.bottom(), height: footer_height, ..inner };
+    // A blank line above the keys, unless the window is too low to spare it.
+    let gap = u16::from(footer_height > 0 && inner.height > footer_height + 3);
+    let list = Rect { height: inner.height - footer_height - gap, ..inner };
+    let keys = Rect { y: list.bottom() + gap, height: footer_height, ..inner };
 
     let scroll = selected.end.saturating_sub(list.height as usize).min(selected.start);
     f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), list);

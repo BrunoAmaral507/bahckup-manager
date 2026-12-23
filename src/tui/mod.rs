@@ -578,6 +578,9 @@ mod testes {
                         if screen == Screen::Settings {
                             assert!(rows.iter().any(|r| r.contains("Ctrl+P:")), "keys cut: {at}");
                         }
+                        if let Some(keys) = rows.iter().position(|r| r.contains("↑↓")) {
+                            assert!(rows[keys - 1].replace('│', "").trim().is_empty(), "no space above the keys: {at}");
+                        }
                         if selected == previous {
                             assert!(step > 1, "the keys do not move: {at}");
                             break;
