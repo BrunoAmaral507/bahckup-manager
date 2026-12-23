@@ -543,6 +543,81 @@ mod testes {
         quadro.buffer.content.iter().map(|c| c.symbol()).collect()
     }
 
+    /// The rows of the screen, to check what is really visible.
+    fn screen_rows(app: &mut app::App, width: u16, height: u16) -> Vec<String> {
+        let text: Vec<char> = texto_da_tela(app, width, height).chars().collect();
+        text.chunks(width as usize).map(|row| row.iter().collect()).collect()
+    }
+
+    #[test]
+    fn a_low_window_shows_the_selected_field_and_the_keys() {
+        let mut app = app_de_exemplo();
+        app.restore.snapshots = vec![crate::backup::restore::RestoreSnapshot {
+            display_name: "20260101_000000".to_string(),
+            path: std::path::PathBuf::from("x"),
+            kind: crate::backup::restore::SnapshotKind::Zip,
+        }];
+        app.config.global_settings.retention_mode = crate::models::RetentionMode::GFS;
+        let locale = crate::i18n::get_locale(&app.config.global_settings.language);
+
+        for screen in [Screen::Settings, Screen::AddJob, Screen::CloudProfileForm(None), Screen::Restore(0)] {
+            for height in [12, 16, 24] {
+                app.screen = screen.clone();
+                (app.settings.field, app.job.field, app.profile_field, app.restore.field) = (0, 0, 0, 0);
+                for code in [KeyCode::Down, KeyCode::Up] {
+                    let mut previous = String::new();
+                    for step in 0..40 {
+                        let rows = screen_rows(&mut app, 80, height);
+                        let at = format!("{screen:?} {height} {code:?} {step}:\n{}", rows.join("\n"));
+                        // The button of the restore screen has no arrow.
+                        let selected = rows.iter().find(|r| r.contains('▸')).cloned().unwrap_or_else(|| {
+                            assert!(matches!(screen, Screen::Restore(_)), "the selection is out of sight: {at}");
+                            rows.iter().find(|r| r.contains(locale.restore_confirm.trim())).cloned().expect(&at)
+                        });
+                        assert!(rows.iter().any(|r| r.contains("ESC")), "no keys: {at}");
+                        if screen == Screen::Settings {
+                            assert!(rows.iter().any(|r| r.contains("Ctrl+P:")), "keys cut: {at}");
+                        }
+                        if selected == previous {
+                            assert!(step > 1, "the keys do not move: {at}");
+                            break;
+                        }
+                        previous = selected;
+                        match screen {
+                            Screen::Settings => handle_settings_keys(&mut app, tecla(code)),
+                            Screen::AddJob => handle_job_form_keys(&mut app, tecla(code), None),
+                            Screen::Restore(_) => handle_restore_keys(&mut app, tecla(code), 0),
+                            _ => handle_cloud_profile_form_keys(&mut app, tecla(code), None, locale),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Back at the first field, the title of its group shows too.
+        app.screen = Screen::Settings;
+        let rows = screen_rows(&mut app, 80, 12);
+        assert!(rows.iter().any(|r| r.contains(locale.cat_general)), "{}", rows.join("\n"));
+    }
+
+    /// The footer promises Ctrl+S: a repeated name is refused only when something tries to save.
+    #[test]
+    fn ctrl_s_saves_the_job_while_typing_or_not() {
+        let mut app = app_de_exemplo();
+        let locale = crate::i18n::get_locale(&app.config.global_settings.language);
+        let ctrl_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+        for editing in [false, true] {
+            app.screen = Screen::AddJob;
+            app.job.data = app::JobFormData::from_job(&app.config.jobs[0]);
+            app.job.field = 0;
+            app.job.editing = editing;
+            app.job.input = app.config.jobs[0].name.clone();
+            app.toast = None;
+            handle_job_form_keys(&mut app, ctrl_s, None);
+            assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some(locale.msg_duplicate_job_name), "editing: {editing}");
+        }
+    }
+
     /// The user may be away during a long restore: the reason of a failure waits for them.
     #[test]
     fn a_failed_restore_stays_on_screen_with_its_reason() {
@@ -645,8 +720,7 @@ mod testes {
 
     #[test]
     fn todas_as_telas_desenham_em_tamanhos_normais_e_absurdos() {
-        // Um App só para as 90 combinações: `App::new` consulta o Agendador de Tarefas
-        // (PowerShell), e um por iteração fazia o teste levar mais de um minuto.
+        // One App for the 90 combinations: `App::new` asks the Task Scheduler.
         let mut app = app_de_exemplo();
         for tela in todas_as_telas() {
             for (largura, altura) in [(120, 40), (80, 24), (40, 12), (8, 4), (1, 1)] {

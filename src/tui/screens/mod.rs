@@ -72,4 +72,14 @@ pub(crate) fn ctrl_o_abre_pasta(key: crossterm::event::KeyEvent) -> crossterm::e
         key
     }
 }
+
+/// Ctrl+S saves like F2, which some terminals and laptops keep for themselves.
+pub(crate) fn ctrl_s_saves(key: crossterm::event::KeyEvent) -> crossterm::event::KeyEvent {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('s') | KeyCode::Char('S')) {
+        crossterm::event::KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE)
+    } else {
+        key
+    }
+}
 pub mod update;

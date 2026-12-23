@@ -244,28 +244,34 @@ mod testes_pasta_unix {
 
 const TASK_NAME: &str = "BahckupManagerDaemon";
 
-// M: `schtasks /Query` (usado antes) só falha se a tarefa não existir — se o usuário
-// desabilitar a tarefa manualmente pelo Agendador de Tarefas (sem excluí-la), continuava
-// reportando "Sim". Usa `Get-ScheduledTask` (objeto .NET) em vez de tentar re-parsear a
-// saída de texto do schtasks, que além disso é localizada (varia com o idioma do
-// Windows) — o valor do enum `.State` do PowerShell não muda com o idioma.
+/// Asks `schtasks` and not PowerShell, which takes over a second to start and froze the
+/// interface each time the settings opened. It exits with an error when there is no task.
 #[cfg(windows)]
 pub fn is_startup_enabled() -> bool {
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!("(Get-ScheduledTask -TaskName '{}' -ErrorAction SilentlyContinue).State", TASK_NAME),
-        ])
-        .output();
+    std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", TASK_NAME, "/XML"])
+        .output()
+        .is_ok_and(|o| o.status.success() && task_xml_is_enabled(&String::from_utf8_lossy(&o.stdout)))
+}
 
-    match output {
-        Ok(o) => {
-            let state = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            !state.is_empty() && state != "Disabled"
-        }
-        Err(_) => false,
-    }
+/// A task that someone turned off in the Task Scheduler still exists. The XML, unlike the
+/// text output, is the same in every language. Triggers have an `Enabled` of their own.
+#[cfg(windows)]
+fn task_xml_is_enabled(xml: &str) -> bool {
+    let settings = xml.split("<Settings>").nth(1).and_then(|s| s.split("</Settings>").next());
+    !settings.unwrap_or_default().contains("<Enabled>false</Enabled>")
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_task_turned_off_in_the_scheduler_is_not_enabled() {
+    let task = |settings: &str, trigger: &str| {
+        format!("<Task>\r\n<Settings>\r\n{settings}</Settings><Triggers><BootTrigger>{trigger}</BootTrigger></Triggers></Task>")
+    };
+    let off = "<Enabled>false</Enabled>";
+    assert!(task_xml_is_enabled(&task("", "")));
+    assert!(task_xml_is_enabled(&task("<Enabled>true</Enabled>", off)), "only the trigger is off");
+    assert!(!task_xml_is_enabled(&task(off, "")));
 }
 
 #[cfg(windows)]

@@ -1,10 +1,5 @@
 use crate::tui::app::handle_text_key;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::layout::{Layout, Constraint, Direction};
-use ratatui::style::Style;
-use crate::tui::theme::*;
-use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
 use crate::tui::app::{App, Screen, JobField};
@@ -45,7 +40,7 @@ fn save_and_close(app: &mut App, edit_index: Option<usize>, locale: &crate::i18n
 pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usize>) {
     let locale = crate::i18n::get_locale(&app.config.global_settings.language);
     // Fora da edição de texto, onde Ctrl+O não tem outro uso.
-    let key = if app.job.editing { key } else { super::ctrl_o_abre_pasta(key) };
+    let key = super::ctrl_s_saves(if app.job.editing { key } else { super::ctrl_o_abre_pasta(key) });
     let code = key.code;
     let modifiers = key.modifiers;
 
@@ -187,17 +182,6 @@ pub fn handle_job_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usi
 }
 
 pub fn ui_job_form(f: &mut Frame, app: &App, title: &str, locale: &crate::i18n::Locale) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([Constraint::Percentage(100)].as_ref())
-        .split(f.size());
-
-    let block = Block::default()
-        .title(format!(" {} - ESC | F2 ", title))
-        .borders(Borders::ALL)
-        .style(Style::default().fg(COLOR_TEXT));
-
     let visible_fields = app.visible_job_fields();
     let mut display_fields: Vec<(&str, String, String, bool)> = Vec::new();
 
@@ -249,7 +233,7 @@ pub fn ui_job_form(f: &mut Frame, app: &App, title: &str, locale: &crate::i18n::
         }
     }
 
-    let mut lines = crate::tui::layout::field_list_lines(
+    let (lines, selected) = crate::tui::layout::field_list_lines(
         display_fields,
         app.job.field,
         app.job.editing,
@@ -259,12 +243,5 @@ pub fn ui_job_form(f: &mut Frame, app: &App, title: &str, locale: &crate::i18n::
         |_| None,
     );
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        locale.form_footer,
-        Style::default().fg(COLOR_MUTED),
-    )));
-
-    let p = Paragraph::new(lines).block(block);
-    f.render_widget(p, chunks[0]);
+    crate::tui::layout::render_form(f, format!(" {} - ESC | F2 ", title), lines, selected, locale.form_footer);
 }

@@ -144,8 +144,9 @@ pub fn ui_restore(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
         .constraints([Constraint::Percentage(100)].as_ref())
         .split(f.size());
 
+    let title = format!("{} - ESC", locale.restore_title);
     let block = Block::default()
-        .title(format!("{} - ESC", locale.restore_title))
+        .title(title.clone())
         .borders(Borders::ALL)
         .style(Style::default().fg(COLOR_TEXT));
 
@@ -179,8 +180,10 @@ pub fn ui_restore(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
 
     let fields = app.visible_restore_fields();
 
+    let mut selected = 0..0;
     for (i, field) in fields.iter().enumerate() {
         let is_selected = i == app.restore.field;
+        let first_line = lines.len();
         let arrow = if is_selected { "▸ " } else { "  " };
         let style = if is_selected {
             Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD)
@@ -305,18 +308,11 @@ pub fn ui_restore(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
                 )));
             }
         }
+        if is_selected {
+            selected = first_line..lines.len();
+        }
     }
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        locale.restore_footer,
-        Style::default().fg(COLOR_MUTED),
-    )));
-    lines.push(Line::from(Span::styled(
-        locale.restore_granular_hint,
-        Style::default().fg(COLOR_MUTED),
-    )));
-
-    let p = Paragraph::new(lines).block(block);
-    f.render_widget(p, chunks[0]);
+    let footer = format!("{} │ {}", locale.restore_footer, locale.restore_granular_hint);
+    crate::tui::layout::render_form(f, title, lines, selected, &footer);
 }

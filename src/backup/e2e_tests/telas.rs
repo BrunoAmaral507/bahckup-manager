@@ -839,7 +839,9 @@ fn perfil_de_nuvem_criado_editado_e_excluido_pelas_teclas() {
     assert_eq!(app.screen, Screen::CloudProfileForm(Some(i)));
     assert_eq!(app.profile_form.host, "backup.exemplo.com", "o formulário abre preenchido");
     preencher(&mut app, CloudProfileField::Host, "outro.exemplo.com", Some(i));
-    form(&mut app, KeyCode::F(2), Some(i));
+    form(&mut app, KeyCode::Enter, Some(i));
+    assert!(app.profile_editing);
+    handle_cloud_profile_form_keys(&mut app, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL), Some(i), locale());
 
     let disco = do_disco();
     assert_eq!(disco.cloud_profiles.len(), antes + 1, "editar não pode criar um segundo perfil");

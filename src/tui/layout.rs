@@ -1,8 +1,11 @@
-//! Cálculo de largura de colunas das tabelas da TUI.
+//! Column widths of the tables and the drawing shared by the form screens.
 
-use ratatui::layout::Constraint;
+use ratatui::layout::{Constraint, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::Frame;
+use std::ops::Range;
 use crate::tui::app::App;
 use crate::tui::theme::*;
 
@@ -128,6 +131,8 @@ pub type FieldRow = (&'static str, String, String, bool);
 /// as mesmas 55 linhas, variável por variável, diferindo só em qual estado era lido.
 /// `extra_hint` cobre a única diferença real: a dica da senha de recuperação, que só
 /// existe nas Configurações.
+///
+/// Also returns which lines belong to the selected field, for `render_form`.
 pub fn field_list_lines(
     fields: Vec<FieldRow>,
     selected: usize,
@@ -136,11 +141,12 @@ pub fn field_list_lines(
     cursor_pos: usize,
     locale: &crate::i18n::Locale,
     extra_hint: impl Fn(usize) -> Option<String>,
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Range<usize>) {
     let label_width = fields.iter().map(|(_, l, _, _)| l.chars().count()).max().unwrap_or(20) + 2;
 
     let mut lines: Vec<Line> = vec![Line::from("")];
     let mut current_category = "";
+    let mut selected_lines = 0..0;
 
     for (i, (category, label, value, is_toggle)) in fields.into_iter().enumerate() {
         if category != current_category {
@@ -157,6 +163,9 @@ pub fn field_list_lines(
         }
 
         let is_selected = i == selected;
+        if is_selected {
+            selected_lines = lines.len()..lines.len() + 1;
+        }
         let arrow = if is_selected { "▸ " } else { "  " };
         let style = if is_selected {
             Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD)
@@ -192,5 +201,39 @@ pub fn field_list_lines(
         }
     }
 
-    lines
+    (lines, selected_lines)
+}
+
+/// Draws a form: the lines scroll just enough to show the selected ones, and the footer with
+/// the keys stays at the bottom whatever the height of the window.
+pub fn render_form(f: &mut Frame, title: String, lines: Vec<Line>, selected: Range<usize>, footer: &str) {
+    let area = f.size().inner(&Margin { horizontal: 1, vertical: 1 });
+    let block = Block::default().title(title).borders(Borders::ALL).style(Style::default().fg(COLOR_TEXT));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let footer = wrap_footer(footer, inner.width as usize);
+    // The selected field matters more than the keys: it always keeps a line.
+    let footer_height = (footer.len() as u16).min(inner.height.saturating_sub(1));
+    let list = Rect { height: inner.height - footer_height, ..inner };
+    let keys = Rect { y: list.bottom(), height: footer_height, ..inner };
+
+    let scroll = selected.end.saturating_sub(list.height as usize).min(selected.start);
+    f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), list);
+    f.render_widget(Paragraph::new(footer).style(Style::default().fg(COLOR_MUTED)), keys);
+}
+
+/// Breaks the footer between keys, never in the middle of one.
+fn wrap_footer(footer: &str, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<String> = Vec::new();
+    for key in footer.split('│').map(str::trim).filter(|k| !k.is_empty()) {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 5 + key.chars().count() <= width => {
+                line.push_str("  │  ");
+                line.push_str(key);
+            }
+            _ => lines.push(format!("  {}", key)),
+        }
+    }
+    lines.into_iter().map(Line::from).collect()
 }

@@ -156,6 +156,7 @@ pub fn ui_cloud_profiles(f: &mut Frame, app: &mut App, locale: &crate::i18n::Loc
 }
 
 pub fn handle_cloud_profile_form_keys(app: &mut App, key: KeyEvent, edit_index: Option<usize>, locale: &crate::i18n::Locale) {
+    let key = super::ctrl_s_saves(key);
     let code = key.code;
 
     if app.profile_editing {
@@ -327,21 +328,11 @@ pub(crate) fn get_visible_profile_fields(form: &CloudProfileFormData) -> Vec<Clo
 }
 
 pub fn ui_cloud_profile_form(f: &mut Frame, app: &App, is_edit: bool, locale: &crate::i18n::Locale) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([Constraint::Percentage(100)].as_ref())
-        .split(f.size());
-
     let title = if is_edit { locale.cloud_profile_form_title_edit } else { locale.cloud_profile_form_title_new };
     let mut footer_text = locale.cloud_profile_form_footer_default.to_string();
     if app.profile_form.provider == crate::models::CloudProvider::GoogleDrive {
         footer_text = locale.cloud_profile_form_footer_gdrive.to_string();
     }
-    let block = Block::default()
-        .title(format!("{} - {}", title, footer_text))
-        .borders(Borders::ALL)
-        .style(Style::default().fg(COLOR_TEXT));
 
     let visible_fields = get_visible_profile_fields(&app.profile_form);
     let mut lines: Vec<Line> = Vec::new();
@@ -406,6 +397,8 @@ pub fn ui_cloud_profile_form(f: &mut Frame, app: &App, is_edit: bool, locale: &c
         }
     }
 
-    let p = Paragraph::new(lines).block(block);
-    f.render_widget(p, chunks[0]);
+    // One line for each field, after the blank one.
+    let selected = app.profile_field + 1..app.profile_field + 2;
+    // The keys are in the title here.
+    crate::tui::layout::render_form(f, format!("{} - {}", title, footer_text), lines, selected, "");
 }

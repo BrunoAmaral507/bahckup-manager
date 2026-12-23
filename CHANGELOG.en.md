@@ -32,6 +32,9 @@ Data loss fixes. Update as soon as you can.
 - Editing a paused job no longer resumes it or starts a backup right away. `r` on a paused job explains why it does not run.
 - **Interval:** from 10 seconds to 10 years. The value 0 ran without stopping, and a huge number crashed the program.
 - The service notices every change made in the interface, and a big backup no longer delays the other jobs. On Linux, closing the terminal does not stop the service started by the interface.
+- **Settings** opens at once on Windows. Before, it took one or two seconds.
+- **Low window:** the settings and the forms scroll with the selection, and the keys always show at the bottom.
+- `Ctrl+S` saves the job and the cloud profile, as the footer already said. Before, only `F2` worked.
 - If `config.json` cannot be read, the program says so instead of erasing every job.
 - **FTP:** accounts that do not start in `/` can restore what they sent, and nested folders work in Blocks mode.
 - **Google Drive:** uploads longer than an hour no longer fail. **S3:** files above 78 GB are accepted.

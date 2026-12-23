@@ -1,10 +1,5 @@
 use crate::tui::app::handle_text_key;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::layout::{Layout, Constraint, Direction};
-use ratatui::style::Style;
-use crate::tui::theme::*;
-use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
 use crate::tui::app::{App, Screen, SettingsField};
@@ -140,17 +135,6 @@ pub fn handle_settings_keys(app: &mut App, key: KeyEvent) {
 }
 
 pub fn ui_settings(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .margin(1)
-        .constraints([Constraint::Percentage(100)].as_ref())
-        .split(f.size());
-
-    let block = Block::default()
-        .title(locale.settings_title)
-        .borders(Borders::ALL)
-        .style(Style::default().fg(COLOR_TEXT));
-
     let visible_fields = app.visible_settings_fields();
     let mut display_fields = Vec::new();
 
@@ -233,7 +217,7 @@ pub fn ui_settings(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
         display_fields.push((category, label.to_string(), value, is_toggle));
     }
 
-    let mut lines = crate::tui::layout::field_list_lines(
+    let (lines, selected) = crate::tui::layout::field_list_lines(
         display_fields,
         app.settings.field,
         app.settings.editing,
@@ -255,12 +239,6 @@ pub fn ui_settings(f: &mut Frame, app: &App, locale: &crate::i18n::Locale) {
         },
     );
 
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        format!("{} │ Ctrl+P: {}", locale.settings_footer, locale.cloud_title.trim()),
-        Style::default().fg(COLOR_MUTED),
-    )));
-
-    let p = Paragraph::new(lines).block(block);
-    f.render_widget(p, chunks[0]);
+    let footer = format!("{} │ Ctrl+P: {}", locale.settings_footer, locale.cloud_title.trim());
+    crate::tui::layout::render_form(f, locale.settings_title.to_string(), lines, selected, &footer);
 }
