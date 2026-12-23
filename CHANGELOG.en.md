@@ -34,7 +34,7 @@ Data loss fixes. Update as soon as you can.
 - The service notices every change made in the interface, and a big backup no longer delays the other jobs. On Linux, closing the terminal does not stop the service started by the interface.
 - **Settings** opens at once on Windows. Before, it took one or two seconds.
 - **Low window:** the settings and the forms scroll with the selection, and the keys always show at the bottom.
-- **Windows:** making the window taller with the mouse no longer leaves a black strip at the bottom.
+- **The background of the interface is now black** instead of gray. On Windows, this removes the black strip that showed at the bottom while making the window taller with the mouse.
 - `Ctrl+S` saves the job and the cloud profile, as the footer already said. Before, only `F2` worked.
 - If `config.json` cannot be read, the program says so instead of erasing every job.
 - **FTP:** accounts that do not start in `/` can restore what they sent, and nested folders work in Blocks mode.

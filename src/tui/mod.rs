@@ -68,7 +68,7 @@ pub async fn run_tui(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, confi
 }
 
 /// Makes the program's color the background of the whole window. The interface only paints
-/// whole lines, and the rest of a line at the bottom of a resized window stayed black.
+/// whole lines, and the rest of a line at the bottom of a resized window kept another color.
 fn window_background() -> String {
     let ratatui::style::Color::Rgb(r, g, b) = theme::COLOR_BG else { return String::new() };
     format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\")
@@ -567,7 +567,7 @@ mod testes {
     /// The classic console ignores the command when it is not exactly in this form.
     #[test]
     fn the_window_background_is_the_color_of_the_interface() {
-        assert_eq!(window_background(), "\x1b]11;rgb:28/2a/36\x1b\\");
+        assert_eq!(window_background(), "\x1b]11;rgb:00/00/00\x1b\\");
     }
 
     #[test]
