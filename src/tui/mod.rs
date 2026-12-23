@@ -27,6 +27,11 @@ pub async fn run_tui(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, confi
     enable_raw_mode()?;
     let mut stdout = io::stdout();
     execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    // Only in the window that main opened for itself: another terminal belongs to the user.
+    let own_window = cfg!(windows) && std::env::var("BAHMAN_CONSOLE_CLASSICO").is_ok() && !crate::system::sob_conpty();
+    if own_window {
+        execute!(stdout, crossterm::style::Print(window_background()))?;
+    }
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -34,6 +39,9 @@ pub async fn run_tui(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, confi
     let res = run_app(&mut terminal, &mut app, &mut rx);
 
     disable_raw_mode()?;
+    if own_window {
+        execute!(terminal.backend_mut(), crossterm::style::Print("\x1b]111\x1b\\"))?;
+    }
     execute!(
         terminal.backend_mut(),
         LeaveAlternateScreen,
@@ -57,6 +65,13 @@ pub async fn run_tui(mut rx: tokio::sync::mpsc::UnboundedReceiver<String>, confi
     }
 
     Ok(())
+}
+
+/// Makes the program's color the background of the whole window. The interface only paints
+/// whole lines, and the rest of a line at the bottom of a resized window stayed black.
+fn window_background() -> String {
+    let ratatui::style::Color::Rgb(r, g, b) = theme::COLOR_BG else { return String::new() };
+    format!("\x1b]11;rgb:{r:02x}/{g:02x}/{b:02x}\x1b\\")
 }
 
 /// Soma o tamanho dos backups numa thread separada e devolve o resultado por canal.
@@ -547,6 +562,12 @@ mod testes {
     fn screen_rows(app: &mut app::App, width: u16, height: u16) -> Vec<String> {
         let text: Vec<char> = texto_da_tela(app, width, height).chars().collect();
         text.chunks(width as usize).map(|row| row.iter().collect()).collect()
+    }
+
+    /// The classic console ignores the command when it is not exactly in this form.
+    #[test]
+    fn the_window_background_is_the_color_of_the_interface() {
+        assert_eq!(window_background(), "\x1b]11;rgb:28/2a/36\x1b\\");
     }
 
     #[test]

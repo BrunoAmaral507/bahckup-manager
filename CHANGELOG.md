@@ -34,6 +34,7 @@ Correções de perda de dados. Atualize o quanto antes.
 - O serviço percebe toda mudança feita na interface, e um backup grande não atrasa mais as outras tarefas. No Linux, fechar o terminal não encerra o serviço iniciado pela interface.
 - **Configurações** abre na hora no Windows. Antes, levava um ou dois segundos.
 - **Janela baixa:** as Configurações e os formulários rolam junto com a seleção, e as teclas ficam sempre visíveis embaixo.
+- **Windows:** ao aumentar a janela com o mouse, não sobra mais uma faixa preta embaixo.
 - `Ctrl+S` salva a tarefa e o perfil de nuvem, como o rodapé já dizia. Antes, só `F2` funcionava.
 - Se o `config.json` não puder ser lido, o programa avisa em vez de apagar todas as tarefas.
 - **FTP:** contas que não começam em `/` restauram o que enviaram, e pastas aninhadas funcionam no modo Blocos.
