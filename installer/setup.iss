@@ -73,16 +73,8 @@ Type: filesandordirs; Name: "{commonappdata}\BahckupManager"
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Unblock-File -Path '{app}\bahman.exe'"""; Flags: runhidden
 Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""New-Item -Path '{app}\data\.first_run' -ItemType File -Force"""; Flags: runhidden
-; A tarefa nasce amarrada ao logon da conta que vai usar o programa, e o proprio daemon a
-; troca depois pelo formato que roda sem ninguem logado (SYSTEM, no boot) - ver
-; secrets::garantir_acesso_do_servico e system::set_startup_enabled.
-; A troca e feita pelo app, nao aqui, porque ela so pode acontecer DEPOIS que a DEK ganha
-; um embrulho que a conta de servico consiga abrir. Criar a tarefa como SYSTEM direto
-; numa atualizacao faria o daemon subir sem alcancar as credenciais de nuvem nem as
-; chaves de backup.
-; A tarefa agendada e criada em [Code] (ConfigurarTarefaDoDaemon), nao aqui: e preciso
-; descobrir quem e o usuario da sessao, conferir o codigo de retorno do schtasks e avisar
-; quando nao der certo. Entradas de [Run] ignoram o codigo de retorno em silencio.
+; The scheduled task is created in [Code] (ConfigurarTarefaDoDaemon): [Run] entries ignore the
+; return code in silence.
 Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut('{commondesktop}\Bahckup Manager.lnk'); $Shortcut.TargetPath = '{app}\bahman.exe'; $Shortcut.Save()"""; Description: "Criar atalho na Área de Trabalho"; Flags: postinstall runhidden
 Filename: "{app}\bahman.exe"; Description: "Iniciar Bahckup Manager"; Flags: postinstall nowait skipifsilent runascurrentuser
 
@@ -144,8 +136,8 @@ const
 { Quem esta usando a maquina, no formato DOMINIO\usuario.
 
   Nao e o mesmo que o usuario deste instalador: com PrivilegesRequired=admin, aprovar o UAC
-  com a conta de outro administrador faz o Setup inteiro rodar como ele. A tarefa agendada
-  criada assim ficaria com a conta errada e o daemon nunca subiria para quem vai usar. }
+  com a conta de outro administrador faz o Setup inteiro rodar como ele, e a pasta de dados
+  ficaria fechada para quem vai usar. }
 function UsuarioDaSessao(): String;
 var
   Arquivo, Comando: String;
@@ -168,55 +160,6 @@ begin
   begin
     if LoadStringsFromFile(Arquivo, Linhas) and (GetArrayLength(Linhas) > 0) then
       Result := Trim(Linhas[0]);
-    DeleteFile(Arquivo);
-  end;
-end;
-
-{ So a parte depois da barra invertida. }
-function SoOLogin(Conta: String): String;
-var
-  Barra: Integer;
-begin
-  Result := Conta;
-  Barra := Pos('\', Result);
-  while Barra > 0 do
-  begin
-    Result := Copy(Result, Barra + 1, Length(Result));
-    Barra := Pos('\', Result);
-  end;
-end;
-
-{ A conta esta no grupo Administradores?
-
-  Decide se vale pedir /RL HIGHEST. Ele nao concede privilegio nenhum: so faz a tarefa usar
-  o token elevado que a conta ja tem. Para conta comum nao ha token elevado para usar, e o
-  daemon roda sem privilegio - sem VSS, portanto.
-
-  Ve so o grupo local. Um usuario de dominio que seja administrador por grupo de dominio
-  aparece como comum aqui; o efeito e criar a tarefa sem /RL HIGHEST e avisar sobre o VSS,
-  que erra para o lado seguro. }
-function ContaEhAdministradora(Conta: String): Boolean;
-var
-  Arquivo, Comando: String;
-  Linhas: TArrayOfString;
-  ResultCode, i: Integer;
-begin
-  Result := False;
-  if Conta = '' then
-    Exit;
-
-  Arquivo := ExpandConstant('{tmp}\grupo-administradores.txt');
-  { S-1-5-32-544 em vez do nome: o grupo se chama Administrators, Administradores,
-    Administratoren... conforme o idioma do Windows. }
-  Comando := '/C powershell.exe -NoProfile -Command "Get-LocalGroupMember -SID S-1-5-32-544' +
-             ' | ForEach-Object { $_.Name }" > "' + Arquivo + '"';
-
-  if Exec(ExpandConstant('{cmd}'), Comando, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-  begin
-    if LoadStringsFromFile(Arquivo, Linhas) then
-      for i := 0 to GetArrayLength(Linhas) - 1 do
-        if CompareText(Trim(Linhas[i]), Conta) = 0 then
-          Result := True;
     DeleteFile(Arquivo);
   end;
 end;
@@ -400,64 +343,77 @@ begin
   end;
 end;
 
+{ The path as XML text in plain ASCII, whatever the letters in it. }
+function TextoXml(Texto: String): String;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to Length(Texto) do
+    if (Ord(Texto[I]) > 126) or (Texto[I] = '&') then
+      Result := Result + '&#' + IntToStr(Ord(Texto[I])) + ';'
+    else
+      Result := Result + Texto[I];
+end;
+
+{ Is the task already enabled, as SYSTEM, at boot and for this executable? }
+function TarefaPronta(): Boolean;
+var
+  Servico, Tarefa: Variant;
+  Exe, Xml: String;
+begin
+  Result := False;
+  try
+    Servico := CreateOleObject('Schedule.Service');
+    Servico.Connect;
+    Tarefa := Servico.GetFolder('\');
+    Tarefa := Tarefa.GetTask(NOME_TAREFA);
+    Xml := Tarefa.Xml;
+    Xml := Lowercase(Xml);
+    Exe := Lowercase(ExpandConstant('{app}\bahman.exe'));
+    StringChangeEx(Exe, '&', '&amp;', True);
+    Result := (Pos('s-1-5-18', Xml) > 0) and (Pos('<boottrigger', Xml) > 0)
+              and (Pos('<enabled>false', Xml) = 0) and (Pos(Exe, Xml) > 0);
+  except
+    // There is no task yet.
+  end;
+end;
+
+{ Creates the task once, already in its final form, and leaves it alone on updates.
+
+  Windows Defender takes a program that rewrites its own task to run as SYSTEM for malware
+  (Behavior:Win32/Persistence.A!ml) and quarantines it. Until 1.0.1 the installer created the
+  task for the user and the daemon rewrote it seconds later: half of the clean installations
+  were quarantined. Do not go back to changing the task in steps. }
 procedure ConfigurarTarefaDoDaemon();
 var
-  Alvo, Login, Comum, Params: String;
-  Elevada: Boolean;
+  Arquivo, Xml: String;
   Codigo: Integer;
-  ResultCode: Integer;
 begin
-  Alvo := UsuarioDaSessao();
-  Login := SoOLogin(Alvo);
-
-  { As aspas internas do /TR vao escapadas com barra invertida, nao duplicadas: aqui e
-    string do Pascal, onde "" nao vira ". Duplicar partia o caminho no espaco de
-    "Program Files" e o schtasks recusava com: Argumento/opcao invalido - 'Files'. }
-  Comum := '/Create /TN "' + NOME_TAREFA + '" /TR "\"' + ExpandConstant('{app}') +
-           '\bahman.exe\" --daemon" /SC ONLOGON /F';
-
-  if (Login <> '') and (CompareText(Login, GetUserNameString()) <> 0) then
+  if not TarefaPronta() then
   begin
-    { Instalacao feita com a conta de outro administrador. /IT amarra a tarefa ao logon de
-      quem vai usar e dispensa guardar a senha dele. }
-    Elevada := ContaEhAdministradora(Alvo);
-    Params := Comum + ' /RU "' + Alvo + '" /IT';
-    if Elevada then
-      Params := Params + ' /RL HIGHEST';
-
-    Codigo := RodarSchtasks(Params);
-
-    if (Codigo = 0) and (not Elevada) then
-      MsgBox('O serviço de backup foi configurado para ' + Alvo + ', mas sem privilégio de administrador,'
-        + #13#10 + 'porque essa conta não é administradora.'
-        + #13#10 + #13#10 + 'Consequência: arquivos abertos em uso (bancos de dados, Outlook) não poderão'
-        + #13#10 + 'ser copiados pela cópia-sombra do Windows (VSS) e ficarão de fora dos backups.'
-        + #13#10 + 'O programa avisa no histórico de cada backup quando isso acontecer.', mbInformation, MB_OK);
-
+    Xml := '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' +
+      '<RegistrationInfo><Description>Bahckup Manager</Description></RegistrationInfo>' +
+      '<Triggers><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>' +
+      '<Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>' +
+      '<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>' +
+      '<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>' +
+      '<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>' +
+      '<RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>' +
+      '<Actions Context="Author"><Exec><Command>"' + TextoXml(ExpandConstant('{app}\bahman.exe')) + '"</Command>' +
+      '<Arguments>--daemon</Arguments></Exec></Actions></Task>';
+    Arquivo := ExpandConstant('{tmp}\tarefa.xml');
+    SaveStringToFile(Arquivo, AnsiString(Xml), False);
+    Codigo := RodarSchtasks('/Create /TN "' + NOME_TAREFA + '" /XML "' + Arquivo + '" /F');
     if Codigo <> 0 then
-      MsgBox('Não foi possível configurar o início automático do serviço de backup para ' + Alvo + '.'
-        + #13#10 + #13#10 + 'Você instalou com a conta ' + GetUserNameString() + ', diferente de quem vai usar'
-        + #13#10 + 'o programa. Sem a tarefa agendada, os backups não serão executados.'
-        + #13#10 + #13#10 + 'Abra o programa com ' + Alvo + ' e ligue "Iniciar com o Windows" nas Configurações.',
-        mbError, MB_OK);
-  end
-  else
-  begin
-    Codigo := RodarSchtasks(Comum + ' /RL HIGHEST');
-    if Codigo <> 0 then
+    begin
       MsgBox('Não foi possível criar a tarefa agendada do serviço de backup.'
         + #13#10 + #13#10 + 'Sem ela os backups não serão executados automaticamente.'
-        + #13#10 + 'Abra o programa e ligue "Iniciar com o Windows" nas Configurações.', mbError, MB_OK);
+        + #13#10 + 'Abra o programa como administrador e ligue "Iniciar com o Windows" nas Configurações.', mbError, MB_OK);
+      Exit;
+    end;
   end;
-
-  if Codigo = 0 then
-  begin
-    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-         '-NoProfile -Command "Set-ScheduledTask -TaskName ' + #39 + NOME_TAREFA + #39 +
-         ' -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Compatibility Win8)"',
-         '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    RodarSchtasks('/Run /TN "' + NOME_TAREFA + '"');
-  end;
+  RodarSchtasks('/Run /TN "' + NOME_TAREFA + '"');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

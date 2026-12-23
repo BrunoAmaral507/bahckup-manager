@@ -50,4 +50,4 @@ No **envio direto**, pastas e blocos sobem sem cópia local; a fila de blocos gu
 
 ## Instalação no Windows
 
-O instalador registra a tarefa agendada `BahckupManagerDaemon` e acrescenta a pasta ao PATH. A tarefa nasce ligada ao logon do usuário; quando o daemon sobe, ele a converte para iniciar com a máquina, como SYSTEM. A conversão espera a chave dos segredos ficar acessível ao serviço ([decisão](decisoes/segredos-em-repouso.md)).
+O instalador registra a tarefa agendada `BahckupManagerDaemon` e acrescenta a pasta ao PATH. A tarefa nasce pronta, com início junto com a máquina e como SYSTEM, e as atualizações não mexem nela: o Windows Defender trata como malware um programa que recria a própria tarefa ([decisão](decisoes/daemon-executa-tudo.md)). Se o serviço não conseguir abrir a chave dos segredos, ele não faz backup até alguém abrir a interface ([decisão](decisoes/segredos-em-repouso.md)).

@@ -99,3 +99,39 @@ jobs:
         run: |
           gh release download v1.0.1 --pattern BahckupManager-1.0.1-setup.exe
           ./scripts/testa-instalador.ps1 -Novo installer\BahckupManagerSetup.exe -Antigo BahckupManager-1.0.1-setup.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: instalador-ci
+          path: |
+            installer/BahckupManagerSetup.exe
+            installer/bahman.exe
+          retention-days: 1
+
+  # O Defender ja pos o programa em quarentena por parecer malware (ver ConfigurarTarefaDoDaemon
+  # em setup.iss). O alerta nao sai sempre, por isso as repeticoes.
+  defender:
+    needs: instalador
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        caso: [nova 1, nova 2, nova 3, sobre a 1.0.1]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: instalador-ci
+          path: ci
+      - name: Instalar com o Defender ligado
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item ci\bahman.exe target-bahman.exe
+          $extra = @{}
+          if ('${{ matrix.caso }}' -like 'sobre*') {
+            gh release download v1.0.1 --pattern BahckupManager-1.0.1-setup.exe
+            $extra.Antigo = 'BahckupManager-1.0.1-setup.exe'
+          }
+          ./scripts/testa-defender.ps1 -Novo ci\BahckupManagerSetup.exe @extra

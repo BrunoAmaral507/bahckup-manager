@@ -14,6 +14,7 @@ Correções de perda de dados. Atualize o quanto antes.
 
 **O que mudou**
 
+- **O Windows Defender não põe mais o programa em quarentena.** Ele tratava como malware o serviço que recriava a própria tarefa agendada, e os backups paravam. Agora a tarefa é criada uma vez, pelo instalador. Ao atualizar a 1.0.1, o aviso pode aparecer uma última vez, sobre o arquivo antigo.
 - **A retenção do modo Incremental** não apaga mais arquivos de que outro backup precisa. Ela apagava o primeiro backup, a única cópia dos arquivos que nunca mudaram. Agora a tarefa faz uma cópia completa a cada tantos backups quantos a retenção guarda, e só então os anteriores saem. Com limite 5, são até 9 backups guardados e, por um tempo, duas cópias completas. **Um limite baixo numa tarefa frequente copia tudo muitas vezes:** com limite 3, de hora em hora, é uma cópia completa a cada 3 horas.
 - **Restaurar um backup Incremental** traz de uma vez todos os arquivos daquela data. Antes, vinham só os copiados naquela execução. Arquivos que já tinham sido apagados da origem podem voltar.
 - Uma restauração que falha (senha errada, arquivo danificado, rede) deixa os arquivos atuais como estavam.

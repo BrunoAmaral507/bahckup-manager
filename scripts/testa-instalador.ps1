@@ -37,7 +37,7 @@ T 'exe' { [IO.File]::Move('$app\bahman.exe', '$app\bahman.old'); [IO.File]::Move
 T 'dll' { [IO.File]::WriteAllText('$app\version.dll', 'x'); [IO.File]::Delete('$app\version.dll') }
 T 'plantado' { [IO.File]::AppendAllText('$app\data\plantado.txt', 'y') }
 [IO.File]::WriteAllText('$saida', 'fim ' + (`$r -join ' '))
-"@ | Set-Content "$troca\tenta.ps1" -Encoding utf8
+"@ | Set-Content "$troca\tenta.ps1" -Encoding utf8BOM
     $p = Start-Process powershell.exe -Credential $cred -WorkingDirectory C:\Windows -PassThru -WindowStyle Hidden `
         -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$troca\tenta.ps1"
     if (-not $p.WaitForExit(60000)) { throw 'the other account did not finish' }
@@ -81,14 +81,27 @@ function Test-Protected([string]$app) {
     Unregister-ScheduledTask teste-system -Confirm:$false
 }
 
-foreach ($app in 'C:\Program Files\Bahckup Manager', 'C:\Bahman') {
+foreach ($app in 'C:\Program Files\Bahckup Manager', 'C:\Bahmán & cia') {
     Write-Host "`n== Instalacao nova em $app"
     Install-Setup $Novo $app 'envpath,startwithwindows'
     # The installer starts the daemon, which creates config.json in the data folder.
     for ($i = 0; $i -lt 30 -and -not (Test-Path "$app\data\config.json"); $i++) { Start-Sleep 1 }
     Assert-That 'o daemon criou data\config.json' (Test-Path "$app\data\config.json")
     Assert-That 'o daemon esta rodando' ([bool](Get-Process bahman -ErrorAction SilentlyContinue))
+    # Defender quarantines a daemon that rewrites its own task: it must stay as the installer left it.
+    Start-Sleep 15
+    $t = Get-ScheduledTask $tarefa
+    Assert-That 'o daemon nao recria a tarefa' ($t.Description -eq 'Bahckup Manager')
+    Assert-That 'a tarefa roda no boot, como SYSTEM' ($t.Principal.LogonType -eq 'ServiceAccount' -and $t.Triggers.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger')
     Test-Protected $app
+    $t.Description = 'marca'
+    $t | Set-ScheduledTask | Out-Null
+    Install-Setup $Novo $app 'envpath,startwithwindows'
+    Assert-That 'instalar de novo nao mexe na tarefa' ((Get-ScheduledTask $tarefa).Description -eq 'marca')
+    Assert-That 'o daemon volta a rodar' ([bool](Get-Process bahman -ErrorAction SilentlyContinue))
+    Disable-ScheduledTask $tarefa | Out-Null
+    Install-Setup $Novo $app 'envpath,startwithwindows'
+    Assert-That 'uma tarefa desativada volta a funcionar' ((Get-ScheduledTask $tarefa).State -ne 'Disabled')
     Remove-Install $app
 
     Write-Host "`n== Atualizacao da 1.0.1 em $app"

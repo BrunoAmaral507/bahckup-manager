@@ -382,37 +382,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // do daemon, que roda como SYSTEM para os backups acontecerem sem ninguém logado.
     // Idempotente, chamado pelos dois lados — ver `secrets::garantir_acesso_do_servico`.
     let acesso = crate::secrets::garantir_acesso_do_servico(&crate::system::get_data_dir());
-    if is_daemon {
-        if acesso == crate::secrets::AcessoDoServico::NaoFoiPossivel
-            && crate::system::get_data_dir().join("secrets.dat").exists()
-        {
-            crate::system::log_startup_failure(
-                "secrets_sem_acesso",
-                "O daemon não conseguiu abrir os segredos protegidos (chaves de backup e credenciais de nuvem).                  Abra o Bahckup Manager uma vez com a conta de quem instalou para liberar o acesso do serviço.",
-            );
-        }
-
-        // Troca a tarefa do formato antigo (logon do usuário) para o novo (SYSTEM, no
-        // boot). Feito pelo daemon porque ele já roda elevado, e só depois que os segredos
-        // ficaram alcançáveis — na ordem inversa o daemon subiria sem conseguir lê-los.
-        let pronto = matches!(
-            acesso,
-            crate::secrets::AcessoDoServico::SemSegredos
-                | crate::secrets::AcessoDoServico::JaPronto
-                | crate::secrets::AcessoDoServico::PonteCriada
-                | crate::secrets::AcessoDoServico::ConvertidoParaOServico
+    if is_daemon
+        && acesso == crate::secrets::AcessoDoServico::NaoFoiPossivel
+        && crate::system::get_data_dir().join("secrets.dat").exists()
+    {
+        crate::system::log_startup_failure(
+            "secrets_sem_acesso",
+            "O daemon não conseguiu abrir os segredos protegidos (chaves de backup e credenciais de nuvem).                  Abra o Bahckup Manager uma vez com a conta de quem instalou para liberar o acesso do serviço.",
         );
-        // Só migra o que já existe: se o usuário desligou "Iniciar com o Windows", criar
-        // a tarefa aqui religaria sozinho o que ele desligou.
-        if pronto
-            && crate::system::tarefa_do_daemon_existe()
-            && !crate::system::tarefa_do_daemon_roda_sem_logon()
-        {
-            match crate::system::set_startup_enabled(true) {
-                Ok(()) => eprintln!("Tarefa do daemon atualizada: passa a rodar sem usuário logado."),
-                Err(e) => crate::system::log_startup_failure("tarefa_system", &e.to_string()),
-            }
-        }
     }
 
     // 3. Execução

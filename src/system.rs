@@ -268,43 +268,6 @@ pub fn is_startup_enabled() -> bool {
     }
 }
 
-/// A tarefa agendada ja esta no formato que roda sem ninguem logado?
-///
-/// Os dois marcadores: conta SYSTEM e gatilho de inicializacao da maquina. O formato
-/// antigo (ONLOGON, conta do usuario) so sobe quando alguem entra na sessao.
-#[cfg(windows)]
-pub fn tarefa_do_daemon_roda_sem_logon() -> bool {
-    // H: comparar com o texto 'SYSTEM' nao funciona — o nome da conta e TRADUZIDO
-    // (em portugues vem 'SISTEMA'), e a verificacao nunca casava. O daemon entao
-    // recriava a tarefa a cada subida, religando o inicio automatico de quem o tivesse
-    // desligado. O SID nao muda com o idioma; `LogonType` e um enum, tambem nao.
-    let script = format!(
-        "$t = Get-ScheduledTask -TaskName '{}' -ErrorAction SilentlyContinue;          if (-not $t) {{ 'nao'; exit }};          $sid = try {{ (New-Object System.Security.Principal.NTAccount($t.Principal.UserId)).Translate([System.Security.Principal.SecurityIdentifier]).Value }} catch {{ '' }};          $ehSistema = ($sid -eq 'S-1-5-18') -or ($sid -eq '' -and $t.Principal.LogonType -eq 'ServiceAccount');          $noBoot = [bool]($t.Triggers | Where-Object {{ $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' }});          if ($ehSistema -and $noBoot) {{ 'sim' }} else {{ 'nao' }}",
-        TASK_NAME
-    );
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "sim")
-        .unwrap_or(false)
-}
-
-/// A tarefa existe, em qualquer formato? Diferente de `is_startup_enabled`, que diz se
-/// ela esta HABILITADA. Quem migra o formato precisa saber se ha o que migrar: recriar
-/// uma tarefa que o usuario apagou de proposito religaria o inicio automatico sozinho.
-#[cfg(windows)]
-pub fn tarefa_do_daemon_existe() -> bool {
-    let script = format!(
-        "if (Get-ScheduledTask -TaskName '{}' -ErrorAction SilentlyContinue) {{ 'sim' }} else {{ 'nao' }}",
-        TASK_NAME
-    );
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "sim")
-        .unwrap_or(false)
-}
-
 #[cfg(windows)]
 pub fn set_startup_enabled(enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
     if enabled {
@@ -424,17 +387,6 @@ pub fn is_startup_enabled() -> bool {
     systemctl_user(&["is-enabled", UNIT_NAME])
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "enabled")
         .unwrap_or(false)
-}
-
-/// Só o Windows tem a migração do formato antigo da tarefa.
-#[cfg(not(windows))]
-pub fn tarefa_do_daemon_roda_sem_logon() -> bool {
-    true
-}
-
-#[cfg(not(windows))]
-pub fn tarefa_do_daemon_existe() -> bool {
-    false
 }
 
 #[cfg(not(windows))]

@@ -14,6 +14,7 @@ Data loss fixes. Update as soon as you can.
 
 **What changed**
 
+- **Windows Defender no longer quarantines the program.** It took the service for malware because it rewrote its own scheduled task, and the backups stopped. The installer now creates the task once. When you update 1.0.1, the warning may appear one last time, about the old file.
 - **Incremental retention** no longer deletes files that another backup needs. It deleted the first backup, the only copy of the files that never changed. The job now makes a complete copy once in as many backups as retention keeps, and only then do the older ones go. With a limit of 5, up to 9 backups are kept and, for a while, two complete copies. **A low limit on a frequent job copies everything many times:** a limit of 3, every hour, is a complete copy every 3 hours.
 - **Restoring an Incremental backup** brings every file of that date at once. Before, only the ones copied in that run came back. Files already deleted from the source may come back.
 - A restore that fails (wrong password, damaged file, network) leaves the current files as they were.

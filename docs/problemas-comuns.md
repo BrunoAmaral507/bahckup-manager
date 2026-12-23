@@ -17,6 +17,12 @@ Para rodar sem VSS e sem o aviso no histórico, desligue **Usar VSS** na tarefa.
 
 Ligue **Iniciar com o sistema** em Configurações. No Linux, confira com `systemctl --user status bahckup-manager`.
 
+## O Windows Defender removeu o programa
+
+Até a 1.0.1, o Defender podia acusar `Behavior:Win32/Persistence.A!ml` e pôr o `bahman.exe` em quarentena, porque o serviço recriava a própria tarefa agendada. A configuração e o histórico não são apagados. Instale a versão mais nova por cima. O aviso pode aparecer uma última vez, sobre o arquivo antigo, durante a atualização.
+
+Se acontecer com a versão mais nova, não libere o arquivo: abra uma issue com o nome da ameaça e a versão do programa.
+
 ## A tela aparece quebrada ou com caracteres estranhos
 
 Use o Windows Terminal, o Alacritty ou outro terminal moderno. O Prompt de Comando antigo não desenha a interface direito.

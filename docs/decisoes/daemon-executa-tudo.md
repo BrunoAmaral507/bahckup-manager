@@ -9,3 +9,5 @@
 **Descartado**: executar na própria interface quando o daemon está fora do ar. O backup sairia sem VSS e morreria com o terminal; em vez disso, a interface avisa.
 
 **Medido**: com a tarefa ligada ao logon e a sessão encerrada, nenhum backup rodou. O consumo do daemon parado não foi medido.
+
+**Revisto** (2026-12): o instalador cria a tarefa uma vez, já no formato final, e o daemon não a altera mais. Antes, ela nascia ligada ao logon e o daemon a recriava como SYSTEM segundos depois. O Windows Defender acusava `Behavior:Win32/Persistence.A!ml` e punha o programa em quarentena. Medido em máquinas do GitHub com o Defender ligado: 4 de 8 instalações novas bloqueadas antes, 0 de 8 depois. O job `defender` da CI repete o teste.
